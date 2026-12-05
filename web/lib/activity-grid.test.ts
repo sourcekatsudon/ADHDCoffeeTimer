@@ -14,6 +14,17 @@ describe('focus history calendar', () => {
     expect(month[29].day.getDate()).toBe(23);
   });
 
+  it('includes all 90 and 180 days and preserves fifteen-minute resolution', () => {
+    const time = new Date(now); time.setDate(time.getDate() - 100); time.setHours(14, 15, 0, 0);
+    const history = [{ start: time.getTime() / 1000, seconds: 450 }];
+    expect(buildActivityDays(history, 90, now)).toHaveLength(90);
+    expect(buildActivityDays(history, 90, now).reduce((sum, d) => sum + d.seconds, 0)).toBe(0);
+    const halfYear = buildActivityDays(history, 180, now);
+    expect(halfYear).toHaveLength(180);
+    expect(halfYear[100].seconds).toBe(450);
+    expect(halfYear.flatMap(d => d.cells)).toHaveLength(180 * 96);
+  });
+
   it('ends at 23:45; 24:00 is the right edge, not another cell', () => {
     const day = buildActivityDays([], 7, now)[0];
     expect(day.cells).toHaveLength(CELLS_PER_DAY);

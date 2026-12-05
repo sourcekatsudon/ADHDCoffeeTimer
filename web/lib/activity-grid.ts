@@ -1,5 +1,6 @@
-/** Seven- or thirty-day view in the user's local calendar timezone. */
-export type ActivityRange = 7 | 30;
+/** Calendar display range; independent of cloud retention. */
+export const ACTIVITY_RANGES = [7, 30, 90, 180] as const;
+export type ActivityRange = typeof ACTIVITY_RANGES[number];
 export type ActivityCell = { start: number; seconds: number };
 export type ActivityDay = { day: Date; cells: ActivityCell[]; seconds: number };
 export const CELLS_PER_DAY = 96;

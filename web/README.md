@@ -7,7 +7,7 @@ Public site: https://adhd-coffee-focus.vercel.app
 - **Next.js on Vercel**: Google OAuth (Auth.js), account dashboard, device
   pairing API, read-only developer token API.
 - **Supabase PostgreSQL**: private JSONB documents, one document per PC's
-  rolling activity history, per-code one-time pairing records and hashed
+  retained activity history, per-code one-time pairing records and hashed
   token verifiers. No Vercel Blob is used.
 - **Desktop Tauri client**: unchanged sync endpoint and device token protocol.
   Records locally; only linked PCs upload their measured 15-minute time cells.
@@ -17,7 +17,7 @@ Public site: https://adhd-coffee-focus.vercel.app
 The database intentionally uses one small table rather than introducing a
 complex relational migration. This preserves the previously implemented
 account-scoping and allows a low-query-volume migration from Blob. Device
-record overwrites are atomic upserts, and pairing uses a PostgreSQL function
+history updates are guarded by optimistic compare-and-swap, and pairing uses a PostgreSQL function
 with a row lock to guarantee single use even if requests race.
 
 ## Required one-time setup
@@ -88,7 +88,7 @@ above pairing and read/write checks verify actual database permissions.
 
 One row in `focus_documents` is keyed by an opaque path; the value is JSONB.
 - `focus/v1/users/<hashed-google-sub>/devices/<device-id>.json`:
-  current device snapshot, refreshed by each upload.
+  retained device history; each upload corrects its reported rolling window.
 - `focus/v1/pair/<sha256-of-code>.json`: short-lived single-use pairing.
 - `focus/v1/token/<sha256-of-device-token>.json`: per-PC write token.
 - `focus/v1/users/<hashed-google-sub>/developer-tokens/<id>.json`:
@@ -101,15 +101,14 @@ talk directly to Supabase. User identity is derived from the Google subject,
 never from a user-supplied email, device ID, or query parameter.
 
 The server uses indexed Supabase queries for per-account device/token lists
-instead of fetching and listing many Blob objects. One upsert replaces a
-device snapshot. The PostgreSQL function consumes a pairing code and issues
+instead of fetching and listing many Blob objects. Each sync merges its covered window while preserving older cloud records. The PostgreSQL function consumes a pairing code and issues
 the device token in one transaction, preventing concurrent code reuse.
 Disconnected PCs stop uploading, but previously uploaded entries remain
 until overwritten/removed; adding account-level deletion is future work.
 
 Each PC keeps local history even if offline. History is uploaded only after
 the device has been explicitly paired and Focus History is enabled.
-Network failures do not destroy local history. The account dashboard merges up to 30 days of 15-minute cells, capping each slot at 900 seconds.
+Network failures do not destroy local history. The account dashboard displays 7, 30, 90 or 180 local calendar days, capping each merged slot at 900 seconds. Cloud history has no time-based expiry.
 Overlapping devices are approximate because only aggregated slot seconds
 are available, not second-by-second overlap data.
 
@@ -143,16 +142,10 @@ are expected to exist. This migration therefore **switches the backend**
 rather than copying user data. If a Blob store was later connected and used,
 preserve its contents and migrate before deleting it.
 
-## 7日間／30日間の集中履歴
+## 集中履歴と全件CSV
 
-Webダッシュボードの作業記録は、**7日間**と**30日間**の表示切替に対応します。
-96個の15分セルは、0:00から23:45までの1日分で、24:00はセル列の右端を示す目盛りです。
-1日内のセル間隔と日ごとの行間は以前の約半分にしています。
+Webダッシュボードでは7・30・90・180日を表示できます。PCの同期プロトコルは従来の8/32日ウィンドウを維持しますが、クラウドでは受信済み履歴を期間制限なしに保存します。送信範囲内でユーザーが消したセルは従来通り削除され、範囲外の過去セルは保存されます。既に失われた記録、PCのローカル保存期間を超えて未同期の記録は復元できません。
 
-PCアプリの保存期間を32日に延長し、Vercelの同期APIも32日分（最大3,500セル）を受け付けます。
-Supabase PostgreSQLは1台ごとに端末履歴を保存し、Webは日別に統合します。
-旧バージョンのPCから8日程度の短い履歴が届いても、同期範囲より古い蓄積済みの記録を保護します。
-ただし、新PC版で送信した範囲内で消去したセルは、次回同期時にクラウド側からも消えます。
+「全履歴CSV」は表示期間に関係なく全端末の保存済みセルをUTC時系列順に出力します。UTF-8 BOM付き、slot_start_utc、merged_seconds（最大900秒）、各PCの秒数。空欄は端末の記録なしです。1行は15分枠です。本人のログインが必要です。
 
-**注意：以前のPC版がすでに破棄した古い記録は復元できません。**
-今後30日分を保持するには、各PCに新しいWindows版をインストールしてください。
+既存のJSONB形式を使用するためDBマイグレーションは不要です。同期は更新時刻による比較・交換で競合を検出します。履歴が長くなるとJSONBの読み書き容量が増えるため、非常に大きな履歴では月別分割などの将来の最適化が必要です。古いサーバーバージョンへのロールバックは古い履歴を再び削除するため、事前にデータをバックアップし、古い同期処理は停止してください。保存容量やクラウドサービスの制限は別途適用されます。
