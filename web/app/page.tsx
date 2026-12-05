@@ -42,8 +42,7 @@ export default async function Home() {
         {!user?.id ? (
           <section className="hero">
             <div className="hero-copy">
-              <h1>あなたのペースで、<br/>積み重ねる。</h1>
-              <p>どのPCで作業しても、集中の記録をひとつに。<br className="desktop-break"/>今日の小さな積み重ねを、いつでも振り返れます。</p>
+              <h1>ただの活動履歴</h1>
               {ready ? <form action={async () => { 'use server'; await signIn('google', { redirectTo: '/' }); }}>
                 <button className="google-button" type="submit">
                   <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
@@ -54,7 +53,6 @@ export default async function Home() {
                   </svg> Googleでログイン
                 </button>
               </form> : <div className="setup">Googleログインの設定がまだ完了していません。</div>}
-              <p className="hero-fine">入力内容や閲覧サイトは記録しません。<br/>履歴を閲覧できるのは、ログインしたあなた自身です。</p>
             </div>
             <div className="hero-art" aria-hidden="true">
               <svg viewBox="0 0 360 320" fill="none">
@@ -68,12 +66,11 @@ export default async function Home() {
                 <path d="M143 88c-20-24 22-34 4-61M194 88c-20-24 22-34 4-61" stroke="#b2a294" strokeWidth="2" strokeLinecap="round" strokeDasharray="4 7"/>
                 <path d="m283 79 4 10 10 4-10 4-4 10-4-10-10-4 10-4 4-10ZM63 188l3 8 8 3-8 3-3 8-3-8-8-3 8-3 3-8Z" fill="#d6aa68"/>
               </svg>
-              <span>ひと息つきながら。</span>
             </div>
           </section>
         ) : <Dashboard storageConfigured={storeReady()} />}
       </div>
-      <footer className="site-footer"><span>ADHD Coffee Time</span><span>あなたの記録は、あなたのもの。</span></footer>
+      <footer className="site-footer"><span>ADHD Coffee Time</span></footer>
     </main>
   );
 }
