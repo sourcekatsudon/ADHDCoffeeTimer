@@ -110,7 +110,7 @@ export default function Dashboard({ storageConfigured }: { storageConfigured: bo
         <h1>集中の記録</h1>
         <span className="metric-label">今日の集中時間</span>
         <div className="hero-number">{today === null ? '—' : formatMins(today)}</div>
-        <span className="date-caption">{new Date().toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'long' })}</span>
+        <span className="date-caption">{record ? days[0].day.toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'long' }) : '今日'}</span>
       </div>
       <div className="overview-secondary">
         <div className="secondary-stat">
@@ -179,10 +179,10 @@ export default function Dashboard({ storageConfigured }: { storageConfigured: bo
     </section>
 
     <section className="devices-section" aria-labelledby="devices-heading">
-      <header className="section-title"><h2 id="devices-heading">PCの連携</h2><span>{record?.devices.length ?? 0} 台</span></header>
+      <header className="section-title"><h2 id="devices-heading">PCの連携</h2><span>{record ? record.devices.length + ' 台' : '—'}</span></header>
       <div className="bottom-grid">
         <div className="device-list">
-          {record?.devices.length ? <div className="devices">{record.devices.map(d => <div className="device" key={d.id}><span className="device-icon"><Icon name="device"/></span><div><b>{d.name}</b><small>最終同期：{new Date(d.updatedAt).toLocaleString('ja-JP')}</small></div></div>)}</div> : <p>まだPCが連携されていません。</p>}
+          {record?.devices.length ? <div className="devices">{record.devices.map(d => <div className="device" key={d.id}><span className="device-icon"><Icon name="device"/></span><div><b>{d.name}</b><small>最終同期：{new Date(d.updatedAt).toLocaleString('ja-JP')}</small></div></div>)}</div> : <p>{record ? 'まだPCが連携されていません。' : loading ? '連携状況を確認しています…' : '連携状況を取得できませんでした。'}</p>}
         </div>
         <div className="pair-section">
           <h3>PCを追加する</h3><p>PCアプリの「設定 → クラウド同期」に連携コードを入力してください。</p>

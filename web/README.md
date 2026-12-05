@@ -17,7 +17,7 @@ Public site: https://adhd-coffee-focus.vercel.app
 The database intentionally uses one small table rather than introducing a
 complex relational migration. This preserves the previously implemented
 account-scoping and allows a low-query-volume migration from Blob. Device
-record overwrites are atomic upserts, and pairing uses a PostgreSQL function
+history updates are guarded by optimistic compare-and-swap, and pairing uses a PostgreSQL function
 with a row lock to guarantee single use even if requests race.
 
 ## Required one-time setup
@@ -101,8 +101,7 @@ talk directly to Supabase. User identity is derived from the Google subject,
 never from a user-supplied email, device ID, or query parameter.
 
 The server uses indexed Supabase queries for per-account device/token lists
-instead of fetching and listing many Blob objects. One upsert replaces a
-device snapshot. The PostgreSQL function consumes a pairing code and issues
+instead of fetching and listing many Blob objects. Each sync merges its covered window while preserving older cloud records. The PostgreSQL function consumes a pairing code and issues
 the device token in one transaction, preventing concurrent code reuse.
 Disconnected PCs stop uploading, but previously uploaded entries remain
 until overwritten/removed; adding account-level deletion is future work.

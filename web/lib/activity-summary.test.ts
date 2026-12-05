@@ -16,7 +16,7 @@ const make = (id: string, seconds: number): DeviceHistory => ({
 describe('account aggregation', () => {
   it('shows individual totals and caps overlapping PCs to 15 minutes', () => {
     const result = aggregateActivity([make(ids[0], 700), make(ids[1], 500)], 1, { now });
-    expect(result.deviceCount).toBeUndefined(); // API adds this display field
+    expect(result).not.toHaveProperty('deviceCount'); // API adds this display field
     expect(result.devices.map(d => d.seconds)).toEqual([700, 500]);
     expect(result.sumDeviceSeconds).toBe(1200);
     expect(result.seconds).toBe(900);
