@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { deviceHeaders, devicePath, readDocument, storeReady, tokenPath, writeDocument, type Cell, type DeviceHistory, type DeviceToken, mergeDeviceSnapshot } from '../../../lib/store';
+import { deviceHeaders, devicePath, readDocument, storeReady, tokenPath, saveDeviceSnapshot, type Cell, type DeviceToken } from '../../../lib/store';
 
 export const runtime = 'nodejs';
 export function OPTIONS() { return new NextResponse(null, { status: 204, headers: deviceHeaders }); }
@@ -31,17 +31,12 @@ export async function POST(req: NextRequest) {
     }
     // Each PC owns only its own snapshot. Sending a new snapshot also propagates
     // deleted cells, without clobbering activity from a different PC.
-    const updatedAt = Date.now();
     const path = devicePath(key.userKey, key.deviceId);
-    const previous = await readDocument<DeviceHistory>(path);
     // Legacy clients store around 8 days. Preserve older-than-coverage
     // slots so a short client snapshot won't erase month-long history.
     // Missing slots inside its coverage remain user-initiated deletions.
     const coverageDays = data?.historyWindowDays === 32 ? 32 : 8;
-    const mergedCells = mergeDeviceSnapshot(previous, validated, now, coverageDays);
-    await writeDocument(path, {
-      version: 1, deviceId: key.deviceId, deviceName: name, updatedAt, cells: mergedCells,
-    });
+    const updatedAt = await saveDeviceSnapshot(path, key.deviceId, name, validated, now, coverageDays);
     return NextResponse.json({ ok: true, updatedAt }, { headers: deviceHeaders });
   } catch {
     return NextResponse.json({ error: 'Sync failed. The next attempt will retry.' }, { status: 503, headers: deviceHeaders });

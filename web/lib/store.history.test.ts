@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeDeviceSnapshot, type DeviceHistory } from './store';
+import { mergeDeviceSnapshot, mergeHistories, type DeviceHistory } from './store';
 
 const TODAY = 1_800_000_000;
 const day = 86400;
@@ -20,8 +20,16 @@ describe('month-long device synchronization', () => {
     expect(mergeDeviceSnapshot(old, [], TODAY, 32)).toEqual([]);
   });
 
-  it('expires historical records older than the rolling month', () => {
-    const old = prior({ start: at(40), seconds: 600 }, { start: at(18), seconds: 700 });
-    expect(mergeDeviceSnapshot(old, [], TODAY, 8)).toEqual([{ start: at(18), seconds: 700 }]);
+  it('preserves historical records without an age cutoff', () => {
+    const old = prior({ start: at(730), seconds: 600 }, { start: at(40), seconds: 700 }, { start: at(18), seconds: 500 });
+    expect(mergeDeviceSnapshot(old, [], TODAY, 32)).toEqual(old.cells.slice(0, 2));
+    expect(mergeDeviceSnapshot(old, [], TODAY, 8)).toEqual(old.cells);
+  });
+  it('does not double count a repeated slot and caps overlaps between PCs', () => {
+    const incoming = [{ start: at(1), seconds: 300 }, { start: at(1), seconds: 400 }];
+    const merged = mergeDeviceSnapshot(prior({ start: at(365), seconds: 100 }), incoming, TODAY, 32);
+    expect(merged).toEqual([{ start: at(365), seconds: 100 }, { start: at(1), seconds: 400 }]);
+    expect(mergeHistories([prior(...merged), prior({ start: at(1), seconds: 700 })], -Infinity, TODAY)).toEqual([{ start: at(365), seconds: 100 }, { start: at(1), seconds: 900 }]);
+    expect(mergeHistories([prior(...merged)], at(180), TODAY)).toEqual([{ start: at(1), seconds: 400 }]);
   });
 });

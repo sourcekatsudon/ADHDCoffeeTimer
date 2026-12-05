@@ -26,7 +26,7 @@ I'm impatient. I bought a physical Pomodoro timer, but starting it every time fe
 - **5, 10, 15, 25, 30, 60, 90 minute** presets, a timer-selection popup, and manual pause/reset.
 - **Actual focus-time tracking:** records only seconds when the timer is running, excluding paused/idle time. Shows the most recent **3 days** on the timer and a detailed **7-day** history popup with **15-minute cells**. Click a lit cell to clear it.
 - **Gentle completion reward:** finishing a timer highlights its history cell. Focus recording, display, and reward can all be disabled in Settings.
-- **Optional multi-PC sync:** sign in with Google on the [Focus dashboard](https://adhd-coffee-focus.vercel.app), pair each computer with a one-time code, and merge focus history from multiple computers. The website shows **7 or 30 days**; updated desktop software retains up to **32 days** locally.
+- **Optional multi-PC sync:** sign in with Google on the [Focus dashboard](https://adhd-coffee-focus.vercel.app), pair each computer with a one-time code, and merge focus history from multiple computers. The website shows **7, 30, 90 or 180 days**, retains synced history without a time-based expiry, and exports all saved records as CSV; updated desktop software retains up to **32 days** locally.
 - Break reminders with a soft optional chime, off by default.
 - **Seven pastel themes**, opacity, **S/M/L (40%/70%/100%)**, and **10 languages**.
 - Tray/menu-bar residency, optional login startup, and saved preferences.
@@ -70,7 +70,7 @@ Local-first: no account or cloud connection is required to use the timer, and th
 1. Open the [Focus dashboard](https://adhd-coffee-focus.vercel.app) and sign in with Google.
 2. Get a **single-use 16-character pairing code**, valid for 10 minutes.
 3. On each PC, open **Settings → Cloud sync** and connect using a fresh pairing code.
-4. Use **Sync now** or let the PC automatically sync about every **30 minutes**. The website combines paired-device activity into **7-day or 30-day** history.
+4. Use **Sync now** or let the PC automatically sync about every **30 minutes**. The website combines paired-device activity into **7, 30, 90 or 180 days** of history and can export all saved history as CSV.
 
 Local focus history remains available offline. When multiple PCs are used at the same time, aggregated 15-minute bins are approximate. Turning off focus history also pauses uploads. See the [backend and privacy documentation](web/README.md) and [developer API](web/API.md).
 
