@@ -571,8 +571,17 @@ function SettingsView({ state }: { state: Snapshot }) {
         acknowledge((n) => n + 1);
       })
       .catch((e) => {
-        if (revisions.current[key] === revision)
+        if (revisions.current[key] === revision) {
           setFieldErrors((current) => ({ ...current, [key]: String(e) }));
+          // If changing the native level failed, reflect the actual saved mode.
+          if (key === 'alwaysOnTop') {
+            setDraft((current) => {
+              const next = { ...current };
+              delete next.alwaysOnTop;
+              return next;
+            });
+          }
+        }
       });
   };
   return (
