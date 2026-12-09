@@ -1020,6 +1020,18 @@
       "ru": "Не удалось включить автозапуск.",
       "ar": "تعذّر تفعيل التشغيل عند تسجيل الدخول."
     },
+    "errorWindowLevel": {
+      "ja": "ウィンドウの表示順を変更できませんでした。",
+      "en": "Could not change window stacking.",
+      "es": "No se pudo cambiar el orden de las ventanas.",
+      "fr": "Impossible de modifier l’ordre des fenêtres.",
+      "de": "Die Fensterreihenfolge konnte nicht geändert werden.",
+      "pt": "Não foi possível alterar a ordem das janelas.",
+      "zh": "无法更改窗口层级。",
+      "ko": "창 표시 순서를 변경할 수 없습니다.",
+      "ru": "Не удалось изменить порядок окон.",
+      "ar": "تعذّر تغيير ترتيب النوافذ."
+    },
     "errorPointer": {
       "ja": "ポインターの位置を取得できません。",
       "en": "Cannot get the pointer position.",
