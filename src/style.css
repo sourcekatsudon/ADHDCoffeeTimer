@@ -430,17 +430,42 @@ input:focus-visible {
   bottom: 5px;
 }
 .selector {
+  position: relative;
   width: 104px;
   height: 294px;
   border-radius: 24px;
-  padding: 12px 8px;
+  padding: 6px 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 1px;
   user-select: none;
   margin: 4px;
 }
-.selector button {
+.selector.selector-studio {
+  padding: 12px 8px;
+}
+.selector .selector-close {
+  flex: 0 0 auto;
+  align-self: flex-end;
+  width: 22px;
+  height: 18px;
+  margin: 0 2px 2px 0;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 18px;
+  opacity: 0.72;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  transition:
+    opacity 0.2s,
+    background 0.2s;
+}
+.selector .selector-close:hover {
+  opacity: 1;
+}
+.selector button.selector-option {
   position: relative;
   flex: 1;
   font-size: 21px;
@@ -451,6 +476,16 @@ input:focus-visible {
   transition:
     background 0.2s,
     transform 0.2s;
+}
+.selector .selector-error {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 3px;
+  text-align: center;
+  font-size: 9px;
+  color: #ffddd2;
+  pointer-events: none;
 }
 .selector small {
   font-size: 16px;

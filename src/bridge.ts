@@ -61,8 +61,13 @@ export async function command(kind: string) {
   if (kind === 'reset') preview.remainingSecs = preview.durationSecs;
   emitPreview();
 }
-export async function preset(minutes: number) {
-  if (native) return invoke('set_preset', { minutes });
+export async function preset(minutes: number, options?: { closeSelector?: boolean }) {
+  if (native) {
+    return invoke(
+      'set_preset',
+      options?.closeSelector ? { minutes, closeSelector: true } : { minutes },
+    );
+  }
   preview.settings.minutes = minutes;
   preview.settings.lastManualMinutes = minutes;
   preview.remainingSecs = preview.durationSecs = minutes * 60;

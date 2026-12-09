@@ -16,6 +16,7 @@ import {
   type TimerSize,
 } from './model';
 import { MiniHistory, HistoryView } from './history';
+import { Selector } from './selector';
 import { SyncSettings, connectedPc, syncNow } from './sync';
 import './style.css';
 
@@ -86,7 +87,12 @@ function useSnapshot() {
         if (gone) f();
         else off = f;
       })
-      .catch(console.error);
+      .catch((error) => {
+        console.error(error);
+        if (!gone && new URLSearchParams(location.search).get('view') === 'selector') {
+          void command('hide-selector').catch(() => {});
+        }
+      });
     return () => {
       gone = true;
       off?.();
@@ -156,6 +162,22 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
     preset(m).catch((e) => setError(String(e)));
     setHint(true);
   };
+  const hideSelector = () => {
+    setHint(false);
+    if (native) {
+      void command('hide-selector').catch(() => {});
+    }
+  };
+  useEffect(() => {
+    if (studio) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        hideSelector();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [studio]);
   useEffect(() => {
     if (!hint) return;
     const id = setTimeout(() => setHint(false), 1800);
@@ -169,6 +191,10 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
     change(nextPreset(state.settings.minutes, e.deltaY));
   }
   function beginMove(e: React.PointerEvent<HTMLElement>) {
+    const target = e.target as HTMLElement | null;
+    if (!target?.closest('.ring-button')) {
+      hideSelector();
+    }
     if (!native || e.button !== 0) return;
     const origin = invoke<Origin>('get_drag_origin');
     origin.catch((error) => setError(String(error)));
@@ -192,6 +218,7 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
     if (!g.active) {
       g.active = true;
       setDragging(true);
+      hideSelector();
       e.currentTarget.setPointerCapture(e.pointerId);
     }
     e.preventDefault();
@@ -275,11 +302,16 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
             aria-label={t('ringLabel', { minutes: state.settings.minutes })}
             onMouseEnter={() => {
               if (!gesture.current?.active) {
-                command('selector');
+                command('selector').catch(() => {});
                 setHint(true);
               }
             }}
             onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                hideSelector();
+                return;
+              }
               if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
                 e.preventDefault();
                 change(
@@ -291,7 +323,7 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
               }
             }}
             onDoubleClick={() => {
-              command('selector');
+              command('selector').catch(() => {});
               setHint(true);
             }}
           >
@@ -375,60 +407,11 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
         </section>
         {!native && hint && !studio && (
           <div className="preview-selector">
-            <Selector state={state} />
+            <Selector state={state} onClose={() => setHint(false)} />
           </div>
         )}
       </div>
     </div>
-  );
-}
-function Selector({ state }: { state: Snapshot }) {
-  const t = translate(state.settings.language);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const hovering = useRef(false);
-  function schedule(delay = 1900) {
-    clearTimeout(timer.current);
-    if (!hovering.current) timer.current = setTimeout(() => command('hide-selector'), delay);
-  }
-  useEffect(() => {
-    let off: (() => void) | undefined;
-    let gone = false;
-    onEvent('selector-show', () => schedule()).then((f) => {
-      if (gone) f();
-      else off = f;
-    });
-    schedule();
-    return () => {
-      gone = true;
-      clearTimeout(timer.current);
-      off?.();
-    };
-  }, []);
-  return (
-    <nav
-      className="selector glass"
-      aria-label={t('presets')}
-      onMouseEnter={() => {
-        hovering.current = true;
-        clearTimeout(timer.current);
-      }}
-      onMouseLeave={() => {
-        hovering.current = false;
-        schedule(800);
-      }}
-    >
-      {PRESETS.map((m) => (
-        <button
-          key={m}
-          aria-pressed={m === state.settings.minutes}
-          className={m === state.settings.minutes ? 'selected' : ''}
-          onClick={() => preset(m)}
-        >
-          {m}
-          <small>{t('minutesUnit')}</small>
-        </button>
-      ))}
-    </nav>
   );
 }
 function BreakNotification({ state }: { state: Snapshot }) {
@@ -895,7 +878,7 @@ function App() {
         <section className="release-theme" key={theme.id} style={theme.style} data-theme={theme.id}>
           {theme.id === THEMES[0].id && (
             <div className="release-gallery-selector">
-              <Selector state={state} />
+              <Selector state={state} studio />
             </div>
           )}
           <Timer state={{ ...state, settings: { ...state.settings, theme: theme.id } }} studio />
@@ -911,7 +894,7 @@ function App() {
         {panel === 'settings' ? <SettingsView state={state} />
           : panel === 'notification' ? <BreakNotification state={state} />
           : panel === 'timer-popup'
-            ? <><Selector state={state} /><Timer state={state} studio /></>
+            ? <><Selector state={state} studio /><Timer state={state} studio /></>
           : panel === 'history-popup'
             ? <><Timer state={state} studio /><HistoryView state={state} /></>
           : <Timer state={state} studio />}
@@ -972,7 +955,7 @@ function App() {
           <BreakNotification state={state} />
         </div>
         <div className="studio-controls">
-          <Selector state={state} />
+          <Selector state={state} studio />
           <Timer studio state={state} />
         </div>
         <div className="studio-foot">
