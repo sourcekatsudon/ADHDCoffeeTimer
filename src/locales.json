@@ -288,6 +288,54 @@
       "ru": "Непрозрачность таймера",
       "ar": "عتامة المؤقّت"
     },
+    "alwaysOnTop": {
+      "ja": "常に最前面に表示",
+      "en": "Always on top",
+      "es": "Siempre visible encima",
+      "fr": "Toujours au premier plan",
+      "de": "Immer im Vordergrund",
+      "pt": "Sempre no topo",
+      "zh": "始终置顶",
+      "ko": "항상 맨 위에 표시",
+      "ru": "Поверх всех окон",
+      "ar": "دائمًا في المقدمة"
+    },
+    "alwaysOnTopHint": {
+      "ja": "OFF：通常のウィンドウと同じ重なり順。休憩通知は従来どおり表示します。",
+      "en": "Off: normal window stacking. Break alerts remain unchanged.",
+      "es": "Desactivado: orden normal de ventanas. Los avisos de descanso no cambian.",
+      "fr": "Désactivé : ordre normal des fenêtres. Les alertes de pause restent inchangées.",
+      "de": "Aus: normale Fensterreihenfolge. Pausenhinweise bleiben unverändert.",
+      "pt": "Desativado: ordem normal das janelas. Os avisos de pausa não mudam.",
+      "zh": "关闭：使用普通窗口层级。休息提醒保持不变。",
+      "ko": "OFF: 일반 창 순서로 표시합니다. 휴식 알림은 그대로 유지됩니다.",
+      "ru": "Выкл.: обычный порядок окон. Напоминания о перерыве не изменяются.",
+      "ar": "إيقاف: ترتيب النوافذ العادي. تبقى تنبيهات الاستراحة كما هي."
+    },
+    "bringTimer": {
+      "ja": "タイマーを手前に表示",
+      "en": "Bring timer to front",
+      "es": "Traer temporizador al frente",
+      "fr": "Afficher le minuteur au premier plan",
+      "de": "Timer nach vorne holen",
+      "pt": "Trazer temporizador para frente",
+      "zh": "将计时器移到前台",
+      "ko": "타이머를 앞으로 가져오기",
+      "ru": "Показать таймер на переднем плане",
+      "ar": "إحضار المؤقّت إلى المقدمة"
+    },
+    "closeSelector": {
+      "ja": "時間選択を閉じる",
+      "en": "Close duration selector",
+      "es": "Cerrar selector de duración",
+      "fr": "Fermer le sélecteur de durée",
+      "de": "Zeitauswahl schließen",
+      "pt": "Fechar seletor de duração",
+      "zh": "关闭时长选择",
+      "ko": "시간 선택 닫기",
+      "ru": "Закрыть выбор длительности",
+      "ar": "إغلاق اختيار المدة"
+    },
     "timerVisible": {
       "ja": "タイマーを表示",
       "en": "Show timer",
