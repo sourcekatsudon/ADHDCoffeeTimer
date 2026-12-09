@@ -62,7 +62,9 @@ impl SelectorLifecycle {
     }
 
     fn open(&mut self, now: Instant) {
-        self.opened_at.get_or_insert(now);
+        if self.opened_at.is_none() {
+            self.opened_at = Some(now);
+        }
         self.keep_until = Some(now + SELECTOR_OPEN_GRACE);
     }
 
@@ -487,14 +489,15 @@ async fn set_preset(
 ) -> Result<(), String> {
     // The timer's wheel/arrow keys still show feedback, but clicking a
     // preset in the selector must dismiss it, not show the same window again.
-    perform_preset(app, minutes, window.label() == "selector")
+    let from_selector = window.label() == "selector";
+    perform_preset(app.clone(), minutes, from_selector)?;
+    if !from_selector {
+        show_selector(&app)?;
+    }
+    Ok(())
 }
 
-fn perform_preset(
-    app: tauri::AppHandle,
-    minutes: u32,
-    from_selector: bool,
-) -> Result<(), String> {
+fn perform_preset(app: tauri::AppHandle, minutes: u32, from_selector: bool) -> Result<(), String> {
     if !PRESETS.contains(&minutes) {
         return Err("errorDuration".into());
     }
@@ -516,11 +519,7 @@ fn perform_preset(
     broadcast(&app);
     update_menu(&app);
     saved?;
-    dismissal?;
-    if !from_selector {
-        show_selector(&app)?;
-    }
-    Ok(())
+    dismissal
 }
 
 #[tauri::command]
@@ -1096,32 +1095,29 @@ fn show_selector_now(app: &tauri::AppHandle, selector: &WebviewWindow) -> Result
     {
         return Ok(());
     }
-    if let (Ok(p), Ok(size), Ok(scale)) = (
-        timer.outer_position(),
-        timer.outer_size(),
-        timer.scale_factor(),
-    ) {
-        let width = (112. * scale) as i32;
-        let mut x = p.x - width - (10. * scale) as i32;
-        let mut y = p.y + (size.height as i32 - (302. * scale) as i32) / 2;
-        if let Ok(Some(m)) = timer.current_monitor() {
-            let r = m.work_area();
-            if x < r.position.x {
-                x = p.x + size.width as i32 + (10. * scale) as i32;
-            }
-            x = x.clamp(
-                r.position.x,
-                (r.position.x + r.size.width as i32 - width).max(r.position.x),
-            );
-            y = y.clamp(
-                r.position.y,
-                (r.position.y + r.size.height as i32 - (302. * scale) as i32).max(r.position.y),
-            );
+    let p = timer.outer_position().map_err(|error| error.to_string())?;
+    let size = timer.outer_size().map_err(|error| error.to_string())?;
+    let scale = timer.scale_factor().map_err(|error| error.to_string())?;
+    let width = (112. * scale) as i32;
+    let mut x = p.x - width - (10. * scale) as i32;
+    let mut y = p.y + (size.height as i32 - (302. * scale) as i32) / 2;
+    if let Ok(Some(m)) = timer.current_monitor() {
+        let r = m.work_area();
+        if x < r.position.x {
+            x = p.x + size.width as i32 + (10. * scale) as i32;
         }
-        selector
-            .set_position(PhysicalPosition::new(x, y))
-            .map_err(|error| error.to_string())?;
+        x = x.clamp(
+            r.position.x,
+            (r.position.x + r.size.width as i32 - width).max(r.position.x),
+        );
+        y = y.clamp(
+            r.position.y,
+            (r.position.y + r.size.height as i32 - (302. * scale) as i32).max(r.position.y),
+        );
     }
+    selector
+        .set_position(PhysicalPosition::new(x, y))
+        .map_err(|error| error.to_string())?;
     selector.show().map_err(|error| error.to_string())?;
     rt.selector_lifecycle.lock().unwrap().open(Instant::now());
     keep_selector_above_history(app);
@@ -1442,10 +1438,14 @@ pub fn run() {
                 .on_menu_event(|app, event| {
                     let id = event.id.as_ref();
                     if let Some(m) = id.strip_prefix("preset-").and_then(|s| s.parse().ok()) {
-                        let handle = app.clone();
-                        std::thread::spawn(move || {
-                            let _ = perform_preset(handle, m, false);
-                        });
+                        // Apply tray choices in menu-event order. Only the
+                        // potentially blocking WebView creation runs off-thread.
+                        if perform_preset(app.clone(), m, false).is_ok() {
+                            let handle = app.clone();
+                            std::thread::spawn(move || {
+                                let _ = show_selector(&handle);
+                            });
+                        }
                         return;
                     }
                     if id == "auto" || id == "visible" {
