@@ -390,10 +390,12 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
 }
 function Selector({ state, onDismiss }: { state: Snapshot; onDismiss?: () => void }) {
   const t = translate(state.settings.language);
-  const selecting = useRef(false);
+  const lastChoiceAt = useRef(-Infinity);
+  const choiceGeneration = useRef(0);
   const [error, setError] = useState('');
 
   async function dismiss() {
+    choiceGeneration.current++;
     setError('');
     try {
       if (native) await command('hide-selector');
@@ -404,18 +406,20 @@ function Selector({ state, onDismiss }: { state: Snapshot; onDismiss?: () => voi
   }
 
   async function choose(minutes: number) {
-    if (selecting.current) return;
-    selecting.current = true;
+    // A stalled IPC promise must not permanently disable a reused WebView.
+    // Debounce accidental double clicks, rather than latching until it resolves.
+    const now = performance.now();
+    if (now - lastChoiceAt.current < 250) return;
+    lastChoiceAt.current = now;
+    const generation = ++choiceGeneration.current;
     setError('');
     try {
       // The native command identifies its originating window and closes
       // the selector itself; no second IPC or stale JS timer can reopen it.
       await preset(minutes);
-      onDismiss?.();
+      if (generation === choiceGeneration.current) onDismiss?.();
     } catch (error) {
-      setError(String(error));
-    } finally {
-      selecting.current = false;
+      if (generation === choiceGeneration.current) setError(String(error));
     }
   }
 
