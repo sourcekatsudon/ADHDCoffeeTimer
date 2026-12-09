@@ -256,6 +256,12 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
             command('settings');
           }}
           aria-label={t('timerLabel', { app: APP_NAME })}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              command('hide-selector').catch((error) => setError(String(error)));
+              setHint(false);
+            }
+          }}
           onPointerDownCapture={beginMove}
           onPointerMoveCapture={move}
           onPointerUpCapture={finishMove}
@@ -275,7 +281,7 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
             aria-label={t('ringLabel', { minutes: state.settings.minutes })}
             onMouseEnter={() => {
               if (!gesture.current?.active) {
-                command('selector');
+                command('selector').catch((error) => setError(String(error)));
                 setHint(true);
               }
             }}
@@ -291,7 +297,7 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
               }
             }}
             onDoubleClick={() => {
-              command('selector');
+              command('selector').catch((error) => setError(String(error)));
               setHint(true);
             }}
           >
@@ -375,59 +381,83 @@ function Timer({ state, studio = false }: { state: Snapshot; studio?: boolean })
         </section>
         {!native && hint && !studio && (
           <div className="preview-selector">
-            <Selector state={state} />
+            <Selector state={state} onDismiss={() => setHint(false)} />
           </div>
         )}
       </div>
     </div>
   );
 }
-function Selector({ state }: { state: Snapshot }) {
+function Selector({ state, onDismiss }: { state: Snapshot; onDismiss?: () => void }) {
   const t = translate(state.settings.language);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const hovering = useRef(false);
-  function schedule(delay = 1900) {
-    clearTimeout(timer.current);
-    if (!hovering.current) timer.current = setTimeout(() => command('hide-selector'), delay);
+  const selecting = useRef(false);
+  const [error, setError] = useState('');
+
+  async function dismiss() {
+    setError('');
+    try {
+      if (native) await command('hide-selector');
+      onDismiss?.();
+    } catch (error) {
+      setError(String(error));
+    }
   }
-  useEffect(() => {
-    let off: (() => void) | undefined;
-    let gone = false;
-    onEvent('selector-show', () => schedule()).then((f) => {
-      if (gone) f();
-      else off = f;
-    });
-    schedule();
-    return () => {
-      gone = true;
-      clearTimeout(timer.current);
-      off?.();
-    };
-  }, []);
+
+  async function choose(minutes: number) {
+    if (selecting.current) return;
+    selecting.current = true;
+    setError('');
+    try {
+      // The native command identifies its originating window and closes
+      // the selector itself; no second IPC or stale JS timer can reopen it.
+      await preset(minutes);
+      onDismiss?.();
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      selecting.current = false;
+    }
+  }
+
   return (
     <nav
       className="selector glass"
       aria-label={t('presets')}
-      onMouseEnter={() => {
-        hovering.current = true;
-        clearTimeout(timer.current);
-      }}
-      onMouseLeave={() => {
-        hovering.current = false;
-        schedule(800);
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          void dismiss();
+        }
       }}
     >
+      {(native || onDismiss) && (
+        <button
+          type="button"
+          className="selector-dismiss"
+          aria-label={t('dismiss')}
+          title={t('dismiss')}
+          onClick={() => void dismiss()}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      )}
       {PRESETS.map((m) => (
         <button
           key={m}
+          type="button"
           aria-pressed={m === state.settings.minutes}
           className={m === state.settings.minutes ? 'selected' : ''}
-          onClick={() => preset(m)}
+          onClick={() => void choose(m)}
         >
           {m}
           <small>{t('minutesUnit')}</small>
         </button>
       ))}
+      {error && (
+        <span className="selector-error" role="alert" title={localizeError(error, state.settings.language)}>
+          {t('saveFailed')}
+        </span>
+      )}
     </nav>
   );
 }
