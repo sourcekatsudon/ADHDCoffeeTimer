@@ -1419,7 +1419,9 @@ fn update_menu(app: &tauri::AppHandle) {
         let quit = MenuItem::with_id(app, "quit", tr("quit"), true, None::<&str>)?;
         Menu::with_items(
             app,
-            &[&toggle, &reset, &auto, &visible, &bring, &presets, &settings, &quit],
+            &[
+                &toggle, &reset, &auto, &visible, &bring, &presets, &settings, &quit,
+            ],
         )
     };
     if let (Ok(menu), Some(tray)) = (build(), app.tray_by_id("ambient")) {
