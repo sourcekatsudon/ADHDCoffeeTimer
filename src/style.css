@@ -452,6 +452,20 @@ input:focus-visible {
     background 0.2s,
     transform 0.2s;
 }
+.selector .selector-dismiss {
+  flex: 0 0 21px;
+  align-self: center;
+  width: 36px;
+  display: grid;
+  place-items: center;
+}
+.selector-error {
+  flex: none;
+  font-size: 10px;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
 .selector small {
   font-size: 16px;
   margin-left: 2px;
