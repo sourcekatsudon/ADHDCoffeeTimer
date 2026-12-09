@@ -438,8 +438,8 @@ function Selector({ state, onDismiss }: { state: Snapshot; onDismiss?: () => voi
         <button
           type="button"
           className="selector-dismiss"
-          aria-label={t('dismiss')}
-          title={t('dismiss')}
+          aria-label={t('closeSelector')}
+          title={t('closeSelector')}
           onClick={() => void dismiss()}
         >
           <Icon name="close" size={16} />
@@ -787,6 +787,17 @@ function SettingsView({ state }: { state: Snapshot }) {
                 </button>
               ))}
             </div>
+          </div>
+          <div className="setting-row">
+            <div>
+              <span>{t('alwaysOnTop')}</span>
+              <small>{t('alwaysOnTopHint')}</small>
+            </div>
+            <Toggle
+              checked={s.alwaysOnTop}
+              onChange={(v) => set('alwaysOnTop', v)}
+              label={t('alwaysOnTop')}
+            />
           </div>
           <div className="setting-row compact">
             <span>{t('timerVisible')}</span>
