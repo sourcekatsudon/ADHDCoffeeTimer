@@ -439,6 +439,20 @@ fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
             broadcast(&app);
             return Ok(());
         }
+        "bring-timer" => {
+            // A normal-level accessory window may be behind another app.
+            // Explicit tray activation raises it once, without pinning it.
+            let mut settings = rt.engine.lock().unwrap().settings.clone();
+            if !settings.timer_visible {
+                settings.timer_visible = true;
+                save_settings(app.clone(), settings)?;
+            }
+            if let Some(timer) = app.get_webview_window("timer") {
+                timer.show().map_err(|error| error.to_string())?;
+                timer.set_focus().map_err(|error| error.to_string())?;
+            }
+            return Ok(());
+        }
         "settings" => {
             let _ = close_selector(&app);
             show_settings(&app);
@@ -537,6 +551,7 @@ fn update_setting(
         "autostart",
         "autoDetect",
         "timerVisible",
+        "alwaysOnTop",
         "historyEnabled",
         "language",
         "timerSize",
@@ -567,13 +582,25 @@ fn save_settings(app: tauri::AppHandle, mut settings: Settings) -> Result<(), St
     // Position can only be changed by actual native window movement.
     settings.position = rt.engine.lock().unwrap().settings.position;
     let old = rt.engine.lock().unwrap().settings.clone();
+    let level_changed = old.always_on_top != settings.always_on_top;
+    if level_changed {
+        if let Err(error) = apply_timer_window_levels(&app, settings.always_on_top) {
+            let _ = apply_timer_window_levels(&app, old.always_on_top);
+            return Err(error);
+        }
+    }
     if old.autostart != settings.autostart {
         let result = if settings.autostart {
             app.autolaunch().enable()
         } else {
             app.autolaunch().disable()
         };
-        result.map_err(|e| format!("errorAutostart: {e}"))?;
+        if let Err(error) = result {
+            if level_changed {
+                let _ = apply_timer_window_levels(&app, old.always_on_top);
+            }
+            return Err(format!("errorAutostart: {error}"));
+        }
     }
     rt.engine
         .lock()
@@ -581,6 +608,9 @@ fn save_settings(app: tauri::AppHandle, mut settings: Settings) -> Result<(), St
         .apply_preferences(settings.clone());
     if let Err(error) = persist(&rt) {
         rt.engine.lock().unwrap().update(old.clone());
+        if level_changed {
+            let _ = apply_timer_window_levels(&app, old.always_on_top);
+        }
         if old.autostart {
             let _ = app.autolaunch().enable();
         } else {
@@ -626,7 +656,10 @@ fn save_settings(app: tauri::AppHandle, mut settings: Settings) -> Result<(), St
             let _ = close_selector(&app);
         }
         if settings.timer_visible {
-            let _ = w.show();
+            // Unrelated preference edits should not raise a normal window.
+            if !w.is_visible().unwrap_or(false) {
+                let _ = w.show();
+            }
         } else {
             let _ = close_selector(&app);
             let _ = w.hide();
@@ -816,6 +849,57 @@ fn shape_overlay(w: &WebviewWindow) {
     let _ = w;
 }
 
+// The preference controls persistent timer UI and its auxiliary overlays.
+// A short break notification is intentionally still a topmost alert, and
+// the settings window remains an ordinary window in both modes.
+const TIMER_WINDOWS: [&str; 3] = ["timer", "selector", "history"];
+
+fn overlay_is_topmost(label: &str, always_on_top: bool) -> bool {
+    label == "notification" || (always_on_top && TIMER_WINDOWS.contains(&label))
+}
+
+fn timer_always_on_top(app: &tauri::AppHandle) -> bool {
+    app.state::<Runtime>()
+        .engine
+        .lock()
+        .unwrap()
+        .settings
+        .always_on_top
+}
+
+fn apply_timer_window_levels(app: &tauri::AppHandle, always_on_top: bool) -> Result<(), String> {
+    for label in TIMER_WINDOWS {
+        if let Some(window) = app.get_webview_window(label) {
+            window
+                .set_always_on_top(overlay_is_topmost(label, always_on_top))
+                .map_err(|error| format!("errorWindowLevel: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod window_level_tests {
+    use super::*;
+
+    #[test]
+    fn timer_and_popups_use_normal_level_by_default() {
+        let default = Settings::default().always_on_top;
+        for label in TIMER_WINDOWS {
+            assert!(!overlay_is_topmost(label, default));
+            assert!(overlay_is_topmost(label, true));
+        }
+    }
+
+    #[test]
+    fn break_notice_and_settings_keep_their_existing_levels() {
+        for setting in [false, true] {
+            assert!(overlay_is_topmost("notification", setting));
+            assert!(!overlay_is_topmost("settings", setting));
+        }
+    }
+}
+
 fn overlay(
     app: &tauri::AppHandle,
     label: &str,
@@ -836,7 +920,7 @@ fn overlay(
     .resizable(false)
     .minimizable(false)
     .maximizable(false)
-    .always_on_top(true)
+    .always_on_top(overlay_is_topmost(label, timer_always_on_top(app)))
     .skip_taskbar(true)
     .focused(false)
     .focusable(label == "timer")
@@ -979,16 +1063,24 @@ fn show_history(app: &tauri::AppHandle, on_completion: bool) -> Result<(), Strin
         }
         let _ = popup.set_position(PhysicalPosition::new(x, y));
     }
+    // Read the current preference even when reusing a hidden popup.
+    popup
+        .set_always_on_top(timer_always_on_top(app))
+        .map_err(|error| format!("errorWindowLevel: {error}"))?;
     popup
         .show()
         .map_err(|e| format!("errorHistoryWindow: {e}"))?;
     glass(&popup);
-    // The break notice and history are separate topmost native windows.
-    // Raise history above the notice, but keep the time selector above both.
+    // Reorder the history in the topmost band only if the user opted in.
+    // In normal mode do not force another application's window behind us.
     #[cfg(target_os = "windows")]
     {
         let raised = popup.clone();
+        let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
+            if !timer_always_on_top(&handle) {
+                return;
+            }
             #[link(name = "user32")]
             extern "system" {
                 fn SetWindowPos(
@@ -1012,8 +1104,8 @@ fn show_history(app: &tauri::AppHandle, on_completion: bool) -> Result<(), Strin
     Ok(())
 }
 
-// Windows keeps frameless overlays in the topmost band. Explicitly reorder the
-// selector after each history/selector show, rather than relying on show order.
+// Windows topmost mode explicitly orders the selector above history.
+// Normal mode leaves stacking to the OS; never promote it to HWND_TOPMOST.
 fn keep_selector_above_history(app: &tauri::AppHandle) {
     #[cfg(target_os = "windows")]
     {
@@ -1023,7 +1115,11 @@ fn keep_selector_above_history(app: &tauri::AppHandle) {
         if !selector.is_visible().unwrap_or(false) {
             return;
         }
+        let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
+            if !timer_always_on_top(&handle) {
+                return;
+            }
             #[link(name = "user32")]
             extern "system" {
                 fn SetWindowPos(
@@ -1118,6 +1214,9 @@ fn show_selector_now(app: &tauri::AppHandle, selector: &WebviewWindow) -> Result
     selector
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|error| error.to_string())?;
+    selector
+        .set_always_on_top(timer_always_on_top(app))
+        .map_err(|error| format!("errorWindowLevel: {error}"))?;
     selector.show().map_err(|error| error.to_string())?;
     rt.selector_lifecycle.lock().unwrap().open(Instant::now());
     keep_selector_above_history(app);
@@ -1304,6 +1403,7 @@ fn update_menu(app: &tauri::AppHandle) {
             settings.timer_visible,
             None::<&str>,
         )?;
+        let bring = MenuItem::with_id(app, "bring-timer", tr("bringTimer"), true, None::<&str>)?;
         let presets = Submenu::new(app, tr("duration"), true)?;
         for m in PRESETS {
             presets.append(&CheckMenuItem::with_id(
@@ -1319,7 +1419,9 @@ fn update_menu(app: &tauri::AppHandle) {
         let quit = MenuItem::with_id(app, "quit", tr("quit"), true, None::<&str>)?;
         Menu::with_items(
             app,
-            &[&toggle, &reset, &auto, &visible, &presets, &settings, &quit],
+            &[
+                &toggle, &reset, &auto, &visible, &bring, &presets, &settings, &quit,
+            ],
         )
     };
     if let (Ok(menu), Some(tray)) = (build(), app.tray_by_id("ambient")) {
