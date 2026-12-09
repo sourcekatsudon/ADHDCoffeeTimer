@@ -576,6 +576,18 @@
       "ru": "Готовые интервалы работы",
       "ar": "مدد التركيز المحددة مسبقًا"
     },
+    "closeSelector": {
+      "ja": "時間選択を閉じる",
+      "en": "Close duration picker",
+      "es": "Cerrar selector de duración",
+      "fr": "Fermer le sélecteur de durée",
+      "de": "Zeitauswahl schließen",
+      "pt": "Fechar seletor de duração",
+      "zh": "关闭时长选择",
+      "ko": "시간 선택 닫기",
+      "ru": "Закрыть выбор времени",
+      "ar": "إغلاق منتقي المدة"
+    },
     "elapsed": {
       "ja": "{minutes}分経過",
       "en": "{minutes} min complete",

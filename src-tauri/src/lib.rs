@@ -2,6 +2,7 @@ mod engine;
 mod history;
 mod i18n;
 mod platform;
+mod selector;
 mod snapping;
 mod storage;
 
@@ -34,6 +35,7 @@ struct Runtime {
     history_hovered: AtomicBool,
     completion_history_until: Mutex<Option<Instant>>,
     reward_generation: AtomicU64,
+    selector: Mutex<selector::SelectorState>,
 }
 
 const TIMER_WIDTH: f64 = 172.;
@@ -109,6 +111,9 @@ fn move_timer(
 ) -> Result<(), String> {
     if window.label() != "timer" {
         return Err("errorMove".into());
+    }
+    if rt.selector.lock().unwrap().is_visible() {
+        hide_selector(window.app_handle());
     }
     let size = window.outer_size().map_err(|e| e.to_string())?;
     let threshold = (12. * window.scale_factor().map_err(|e| e.to_string())?).round() as i32;
@@ -258,9 +263,16 @@ async fn action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
 fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
     let rt = app.state::<Runtime>();
     match kind.as_str() {
-        "toggle" => rt.engine.lock().unwrap().toggle(),
-        "reset" => rt.engine.lock().unwrap().reset(),
+        "toggle" => {
+            hide_selector(&app);
+            rt.engine.lock().unwrap().toggle();
+        }
+        "reset" => {
+            hide_selector(&app);
+            rt.engine.lock().unwrap().reset();
+        }
         "history-show" => {
+            hide_selector(&app);
             rt.history_hovered.store(true, Ordering::Relaxed);
             rt.history_hover.fetch_add(1, Ordering::Relaxed);
             return show_history(&app, false);
@@ -312,6 +324,7 @@ fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
             return Ok(());
         }
         "settings" => {
+            hide_selector(&app);
             show_settings(&app);
             return Ok(());
         }
@@ -320,13 +333,23 @@ fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
             return Ok(());
         }
         "hide-selector" => {
-            if let Some(w) = app.get_webview_window("selector") {
-                let _ = w.destroy();
-            }
+            hide_selector(&app);
             return Ok(());
         }
         "selector" => {
             show_selector(&app);
+            return Ok(());
+        }
+        "selector-ready" => {
+            rt.selector.lock().unwrap().mark_ready(Instant::now());
+            return Ok(());
+        }
+        "selector-enter" => {
+            rt.selector.lock().unwrap().pointer_enter(Instant::now());
+            return Ok(());
+        }
+        "selector-leave" => {
+            rt.selector.lock().unwrap().pointer_leave(Instant::now());
             return Ok(());
         }
         "preview-sound" => {
@@ -344,6 +367,7 @@ fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
             return Ok(());
         }
         "reposition" => {
+            hide_selector(&app);
             place_timer(&app, None);
             return Ok(());
         }
@@ -361,11 +385,15 @@ fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn set_preset(app: tauri::AppHandle, minutes: u32) -> Result<(), String> {
-    perform_preset(app, minutes)
+async fn set_preset(
+    app: tauri::AppHandle,
+    minutes: u32,
+    close_selector: Option<bool>,
+) -> Result<(), String> {
+    perform_preset(app, minutes, close_selector.unwrap_or(false))
 }
 
-fn perform_preset(app: tauri::AppHandle, minutes: u32) -> Result<(), String> {
+fn perform_preset(app: tauri::AppHandle, minutes: u32, close_selector: bool) -> Result<(), String> {
     if !PRESETS.contains(&minutes) {
         return Err("errorDuration".into());
     }
@@ -377,7 +405,11 @@ fn perform_preset(app: tauri::AppHandle, minutes: u32) -> Result<(), String> {
     persist(&rt)?;
     broadcast(&app);
     update_menu(&app);
-    show_selector(&app);
+    if close_selector {
+        hide_selector(&app);
+    } else {
+        show_selector(&app);
+    }
     Ok(())
 }
 
@@ -482,13 +514,12 @@ fn save_settings(app: tauri::AppHandle, mut settings: Settings) -> Result<(), St
                 let _ = w.set_position(PhysicalPosition::new(x, y));
             }
             glass(&w);
-            if let Some(selector) = app.get_webview_window("selector") {
-                let _ = selector.destroy();
-            }
+            hide_selector(&app);
         }
         if settings.timer_visible {
             let _ = w.show();
         } else {
+            hide_selector(&app);
             let _ = w.hide();
         }
     }
@@ -628,7 +659,7 @@ fn shape_overlay(w: &WebviewWindow) {
                     TIMER_RADIUS * scale,
                 )
             }
-            "selector" => (112., 302., 4., 24.),
+            "selector" => (selector::SELECTOR_WIDTH, selector::SELECTOR_HEIGHT, 4., 24.),
             "notification" => (
                 NOTIFICATION_WIDTH,
                 NOTIFICATION_HEIGHT,
@@ -700,6 +731,7 @@ fn overlay(
     .skip_taskbar(true)
     .focused(false)
     .focusable(label == "timer")
+    .accept_first_mouse(true)
     .visible(false)
     .visible_on_all_workspaces(true)
     .build()?;
@@ -868,8 +900,7 @@ fn show_history(app: &tauri::AppHandle, on_completion: bool) -> Result<(), Strin
     Ok(())
 }
 
-// Windows keeps frameless overlays in the topmost band. Explicitly reorder the
-// selector after each history/selector show, rather than relying on show order.
+// Keep frameless selector above the history overlay without stealing focus.
 fn keep_selector_above_history(app: &tauri::AppHandle) {
     #[cfg(target_os = "windows")]
     {
@@ -900,44 +931,169 @@ fn keep_selector_above_history(app: &tauri::AppHandle) {
             }
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let Some(selector) = app.get_webview_window("selector") else {
+            return;
+        };
+        if !app.state::<Runtime>().selector.lock().unwrap().is_visible() {
+            return;
+        }
+        let _ = app.run_on_main_thread(move || {
+            let active = selector
+                .app_handle()
+                .state::<Runtime>()
+                .selector
+                .lock()
+                .unwrap()
+                .is_visible();
+            if active && selector.is_visible().unwrap_or(false) {
+                let _ = selector.show();
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let _ = app;
 }
 
+fn window_bounds(w: &WebviewWindow) -> Option<selector::Bounds> {
+    let pos = w.outer_position().ok()?;
+    let size = w.outer_size().ok()?;
+    Some(selector::Bounds::from_rect(
+        pos.x,
+        pos.y,
+        size.width,
+        size.height,
+    ))
+}
+
+fn hide_selector(app: &tauri::AppHandle) {
+    let generation = app.state::<Runtime>().selector.lock().unwrap().close();
+    hide_selector_window(app, generation);
+}
+
+fn hide_selector_window(app: &tauri::AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let should_hide = handle
+            .state::<Runtime>()
+            .selector
+            .lock()
+            .unwrap()
+            .should_hide_window_for(generation);
+        if !should_hide {
+            return;
+        }
+        if let Some(w) = handle.get_webview_window("selector") {
+            if w.hide().is_err() {
+                handle
+                    .state::<Runtime>()
+                    .selector
+                    .lock()
+                    .unwrap()
+                    .mark_window_destroyed();
+                let _ = w.destroy();
+            }
+        }
+    });
+}
+
+fn spawn_selector_watchdog(handle: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(selector::WATCHDOG_INTERVAL);
+        let selector_win = handle.get_webview_window("selector");
+        let timer_win = handle.get_webview_window("timer");
+        let cursor = selector_win
+            .as_ref()
+            .or(timer_win.as_ref())
+            .and_then(|w| w.cursor_position().ok())
+            .map(|p| (p.x, p.y));
+        let selector_bounds = selector_win.as_ref().and_then(window_bounds);
+        let timer_bounds = timer_win.as_ref().and_then(window_bounds);
+        let (_, locked) = platform::sample();
+        let action = handle.state::<Runtime>().selector.lock().unwrap().poll(
+            Instant::now(),
+            cursor,
+            selector_bounds,
+            timer_bounds,
+            locked,
+        );
+        match action {
+            selector::WatchdogAction::Continue => {}
+            selector::WatchdogAction::Hide(generation) => {
+                hide_selector_window(&handle, generation);
+                break;
+            }
+            selector::WatchdogAction::Stop => break,
+        }
+    });
+}
+
 fn show_selector(app: &tauri::AppHandle) {
-    let selector = app
-        .get_webview_window("selector")
-        .or_else(|| overlay(app, "selector", "selector", 112., 302.).ok());
-    let (Some(timer), Some(selector)) = (app.get_webview_window("timer"), selector) else {
+    let Some(timer) = app.get_webview_window("timer") else {
         return;
     };
+    if !timer.is_visible().unwrap_or(false) {
+        return;
+    }
+    let rt = app.state::<Runtime>();
+    let mut created = false;
+    let selector = match app.get_webview_window("selector") {
+        Some(w) => w,
+        None => match overlay(
+            app,
+            "selector",
+            "selector",
+            selector::SELECTOR_WIDTH,
+            selector::SELECTOR_HEIGHT,
+        ) {
+            Ok(w) => {
+                created = true;
+                w
+            }
+            Err(_) => return,
+        },
+    };
+    if created {
+        rt.selector.lock().unwrap().mark_window_created();
+    }
     if let (Ok(p), Ok(size), Ok(scale)) = (
         timer.outer_position(),
         timer.outer_size(),
         timer.scale_factor(),
     ) {
-        let width = (112. * scale) as i32;
-        let mut x = p.x - width - (10. * scale) as i32;
-        let mut y = p.y + (size.height as i32 - (302. * scale) as i32) / 2;
-        if let Ok(Some(m)) = timer.current_monitor() {
+        let work_area = timer.current_monitor().ok().flatten().map(|m| {
             let r = m.work_area();
-            if x < r.position.x {
-                x = p.x + size.width as i32 + (10. * scale) as i32;
+            selector::WorkArea {
+                left: r.position.x,
+                top: r.position.y,
+                width: r.size.width as i32,
+                height: r.size.height as i32,
             }
-            x = x.clamp(
-                r.position.x,
-                (r.position.x + r.size.width as i32 - width).max(r.position.x),
-            );
-            y = y.clamp(
-                r.position.y,
-                (r.position.y + r.size.height as i32 - (302. * scale) as i32).max(r.position.y),
-            );
-        }
+        });
+        let (x, y) = selector::selector_position(
+            p.x,
+            p.y,
+            size.width as i32,
+            size.height as i32,
+            scale,
+            work_area,
+        );
         let _ = selector.set_position(PhysicalPosition::new(x, y));
     }
-    let _ = selector.show();
+    if selector.show().is_err() {
+        rt.selector.lock().unwrap().mark_window_destroyed();
+        let _ = selector.destroy();
+        return;
+    }
+    let (generation, spawn_watchdog) = rt.selector.lock().unwrap().open(Instant::now());
+    let state_snapshot = snapshot(&rt);
+    let _ = app.emit_to("selector", "state", &state_snapshot);
     keep_selector_above_history(app);
-    let _ = app.emit("selector-show", ());
+    let _ = app.emit_to("selector", "selector-show", generation);
+    if spawn_watchdog {
+        spawn_selector_watchdog(app.clone());
+    }
 }
 
 fn notify(app: &tauri::AppHandle, sound: bool) {
@@ -1142,6 +1298,7 @@ pub fn run() {
                 history_hovered: AtomicBool::new(false),
                 completion_history_until: Mutex::new(None),
                 reward_generation: AtomicU64::new(0),
+                selector: Mutex::new(selector::SelectorState::default()),
             });
             // Only the small timer owns a WebView while resident. Temporary
             // windows are created on demand and destroyed after use.
@@ -1170,7 +1327,7 @@ pub fn run() {
                 .on_menu_event(|app, event| {
                     let id = event.id.as_ref();
                     if let Some(m) = id.strip_prefix("preset-").and_then(|s| s.parse().ok()) {
-                        let _ = perform_preset(app.clone(), m);
+                        let _ = perform_preset(app.clone(), m, false);
                         return;
                     }
                     if id == "auto" || id == "visible" {
@@ -1344,9 +1501,40 @@ pub fn run() {
                     shape_overlay(&w);
                 }
             }
+            tauri::WindowEvent::Focused(false) if window.label() == "timer" => {
+                let handle = window.app_handle();
+                if handle
+                    .state::<Runtime>()
+                    .selector
+                    .lock()
+                    .unwrap()
+                    .is_visible()
+                {
+                    let cursor_in_selector = handle
+                        .get_webview_window("selector")
+                        .and_then(|sel| {
+                            let bounds = window_bounds(&sel)?;
+                            let pos = sel.cursor_position().ok()?;
+                            Some(bounds.contains_with_margin(pos.x, pos.y, 4.0))
+                        })
+                        .unwrap_or(false);
+                    if !cursor_in_selector {
+                        hide_selector(handle);
+                    }
+                }
+            }
+            tauri::WindowEvent::Destroyed if window.label() == "selector" => {
+                window
+                    .state::<Runtime>()
+                    .selector
+                    .lock()
+                    .unwrap()
+                    .mark_window_destroyed();
+            }
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if window.label() == "timer" {
+                    hide_selector(window.app_handle());
                     if let Some(history) = window.app_handle().get_webview_window("history") {
                         let _ = history.hide();
                     }
