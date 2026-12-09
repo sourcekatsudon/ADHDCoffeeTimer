@@ -36,3 +36,22 @@ it('native timer ticks preserve large history and settings references', async ()
   expect(next.history).toBe(history);
   expect(next.settings).toBe(previous.settings);
 });
+
+it('changes the always-on-top preference without resetting the timer', async () => {
+  const bridge = await import('./bridge');
+  const snapshots: Snapshot[] = [];
+  const off = await bridge.subscribe((state) => snapshots.push(state));
+  try {
+    const before = snapshots.at(-1)!;
+    await bridge.updateSetting('alwaysOnTop', true);
+    const enabled = snapshots.at(-1)!;
+    expect(enabled.settings.alwaysOnTop).toBe(true);
+    expect(enabled.remainingSecs).toBe(before.remainingSecs);
+    expect(enabled.settings.minutes).toBe(before.settings.minutes);
+    await bridge.updateSetting('alwaysOnTop', false);
+    expect(snapshots.at(-1)!.settings.alwaysOnTop).toBe(false);
+  } finally {
+    await bridge.updateSetting('alwaysOnTop', false);
+    off();
+  }
+});

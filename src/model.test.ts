@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { anglePreset, formatClock, formatTime, nextPreset, initial } from './model';
 describe('timer interactions', () => {
+  it('defaults to normal window stacking, not always on top', () => {
+    expect(initial.settings.alwaysOnTop).toBe(false);
+  });
   it('keeps Japanese and the original large size for existing users', () => {
     expect(initial.settings).toMatchObject({ language: 'ja', timerSize: 'L' });
   });

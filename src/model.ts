@@ -21,6 +21,7 @@ export type Settings = {
   autostart: boolean;
   autoDetect: boolean;
   timerVisible: boolean;
+  alwaysOnTop: boolean;
   historyEnabled: boolean;
   position: [number, number] | null;
 };
@@ -52,6 +53,7 @@ export const initial: Snapshot = {
     autostart: true,
     autoDetect: true,
     timerVisible: true,
+    alwaysOnTop: false,
     historyEnabled: true,
     position: null,
   },
