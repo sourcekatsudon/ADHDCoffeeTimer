@@ -27,6 +27,7 @@ pub struct Settings {
     pub autostart: bool,
     pub auto_detect: bool,
     pub timer_visible: bool,
+    pub always_on_top: bool,
     pub history_enabled: bool,
     pub position: Option<(i32, i32)>,
 }
@@ -46,6 +47,7 @@ impl Default for Settings {
             autostart: true,
             auto_detect: true,
             timer_visible: true,
+            always_on_top: false,
             history_enabled: true,
             position: None,
         }
@@ -335,6 +337,27 @@ mod tests {
         assert_eq!(json["language"], "ja");
         assert_eq!(json["timerSize"], "L");
         assert_eq!(json["historyEnabled"], true);
+        assert_eq!(json["alwaysOnTop"], false);
+    }
+
+    #[test]
+    fn always_on_top_is_opt_in_and_survives_restart() {
+        let mut e = engine();
+        e.select_manual(30);
+        e.remaining = 777.;
+        let mut settings = e.settings.clone();
+        settings.always_on_top = true;
+        e.apply_preferences(settings);
+        assert!(e.settings.always_on_top);
+        assert_eq!(e.remaining, 777.);
+        let json = serde_json::to_string(&e.settings).unwrap();
+        let restored = Engine::new(
+            serde_json::from_str(&json).unwrap(),
+            Some(e.checkpoint()),
+            None,
+        );
+        assert!(restored.settings.always_on_top);
+        assert_eq!(restored.remaining, 777.);
     }
 
     #[test]
@@ -375,6 +398,7 @@ mod tests {
         assert!(!settings.sound);
         assert!(settings.autostart);
         assert!(settings.timer_visible);
+        assert!(!settings.always_on_top);
         settings.validate().unwrap();
     }
     use super::*;
