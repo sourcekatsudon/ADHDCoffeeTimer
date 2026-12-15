@@ -267,7 +267,7 @@ async fn disable_focus_break(window: WebviewWindow) -> Result<(), String> {
     {
         let id = focus_break_windows::window_id(window.label()).ok_or("errorUnknownAction")?;
         let app = window.app_handle().clone();
-        return tauri::async_runtime::spawn_blocking(move || {
+        tauri::async_runtime::spawn_blocking(move || {
             let rt = app.state::<Runtime>();
             let mut e = rt.engine.lock().map_err(|_| "errorConnect")?;
             e.disable_break_from_window(id, focus_break_windows::clock_ms(), |current| {
@@ -279,7 +279,7 @@ async fn disable_focus_break(window: WebviewWindow) -> Result<(), String> {
             Ok::<(), String>(())
         })
         .await
-        .map_err(|_| "errorSave")?;
+        .map_err(|_| "errorSave")?
     }
     #[cfg(not(target_os = "windows"))]
     {
