@@ -55,7 +55,10 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("ambient-storage-{}.json", std::process::id()));
         let data = Saved {
-            settings: Settings::default(),
+            settings: Settings {
+                break_minutes: 4,
+                ..Settings::default()
+            },
             checkpoint: Checkpoint {
                 remaining: 20.,
                 manual_paused: true,
@@ -66,6 +69,18 @@ mod tests {
         save(&path, &data).unwrap();
         save(&path, &data).unwrap();
         assert!(load(&path).unwrap().checkpoint.manual_paused);
+        assert_eq!(load(&path).unwrap().settings.break_minutes, 4);
+        let mut changed = load(&path).unwrap();
+        for level in [true, false] {
+            changed.settings.always_on_top = level;
+            changed.settings.fullscreen_break_enabled = !level;
+            save(&path, &changed).unwrap();
+            let saved = load(&path).unwrap();
+            assert_eq!(saved.settings.always_on_top, level);
+            assert_eq!(saved.settings.fullscreen_break_enabled, !level);
+            assert_eq!(saved.settings.break_minutes, 4);
+            assert!(saved.checkpoint.manual_paused);
+        }
         fs::write(&path, b"broken").unwrap();
         assert_eq!(load(&path).unwrap().checkpoint.remaining, 20.);
         let _ = fs::remove_file(&path);

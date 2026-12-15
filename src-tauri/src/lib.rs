@@ -1,9 +1,15 @@
 mod engine;
+#[cfg(any(target_os = "windows", test))]
+mod focus_break;
+#[cfg(target_os = "windows")]
+mod focus_break_windows;
+
 mod history;
 mod i18n;
 mod platform;
 mod snapping;
 mod storage;
+mod window_levels;
 
 use engine::{Engine, Settings, Snapshot, Status, PRESETS};
 use history::WorkHistory;
@@ -34,6 +40,8 @@ struct Runtime {
     history_hovered: AtomicBool,
     completion_history_until: Mutex<Option<Instant>>,
     reward_generation: AtomicU64,
+    #[cfg(target_os = "windows")]
+    focus_break_ready: Mutex<std::collections::HashSet<String>>,
 }
 
 const TIMER_WIDTH: f64 = 172.;
@@ -132,6 +140,10 @@ fn move_timer(
 
 fn persist(rt: &Runtime) -> Result<(), String> {
     let e = rt.engine.lock().map_err(|_| "errorConnect")?;
+    persist_engine(rt, &e)
+}
+
+fn persist_engine(rt: &Runtime, e: &Engine) -> Result<(), String> {
     storage::save(
         &rt.path,
         &storage::Saved {
@@ -196,6 +208,10 @@ fn broadcast(app: &tauri::AppHandle) {
     let rt = app.state::<Runtime>();
     let snapshot = snapshot(&rt);
     for (label, window) in app.webview_windows() {
+        #[cfg(target_os = "windows")]
+        if focus_break_windows::window_id(&label).is_some() {
+            continue;
+        }
         if window.is_visible().unwrap_or(false) {
             let _ = app.emit_to(label, "state", &snapshot);
         }
@@ -205,6 +221,86 @@ fn broadcast(app: &tauri::AppHandle) {
 #[tauri::command]
 fn get_state(rt: State<Runtime>) -> Snapshot {
     snapshot(&rt)
+}
+
+#[tauri::command]
+fn get_focus_break(window: WebviewWindow) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    return serde_json::to_value(focus_break_windows::get_state(&window)?)
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        Err("errorUnknownAction".into())
+    }
+}
+
+#[tauri::command]
+fn focus_break_ready(window: WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    return focus_break_windows::ready(&window);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        Err("errorUnknownAction".into())
+    }
+}
+
+#[tauri::command]
+async fn cancel_focus_break(window: WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let id = focus_break_windows::window_id(window.label()).ok_or("errorUnknownAction")?;
+        focus_break_windows::cancel(window.app_handle(), id);
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        Err("errorUnknownAction".into())
+    }
+}
+
+#[tauri::command]
+async fn disable_focus_break(window: WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let id = focus_break_windows::window_id(window.label()).ok_or("errorUnknownAction")?;
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let rt = app.state::<Runtime>();
+            let mut e = rt.engine.lock().map_err(|_| "errorConnect")?;
+            e.disable_break_from_window(id, focus_break_windows::clock_ms(), |current| {
+                persist_engine(&rt, current)
+            })?;
+            drop(e);
+            focus_break_windows::close_windows(&app, id);
+            broadcast(&app);
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|_| "errorSave")?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        Err("errorUnknownAction".into())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn finish_focus_break(e: &mut Engine) -> Option<u64> {
+    let id = e.focus_break.plan()?.id;
+    e.focus_break.finish(id, focus_break_windows::clock_ms());
+    Some(id)
+}
+
+#[cfg(target_os = "windows")]
+fn interrupt_focus_break(app: &tauri::AppHandle) {
+    let id = finish_focus_break(&mut app.state::<Runtime>().engine.lock().unwrap());
+    if let Some(id) = id {
+        focus_break_windows::close_windows(app, id);
+    }
 }
 
 #[tauri::command]
@@ -258,8 +354,23 @@ async fn action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
 fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
     let rt = app.state::<Runtime>();
     match kind.as_str() {
-        "toggle" => rt.engine.lock().unwrap().toggle(),
-        "reset" => rt.engine.lock().unwrap().reset(),
+        "toggle" | "reset" => {
+            let mut e = rt.engine.lock().unwrap();
+            #[cfg(target_os = "windows")]
+            let id = finish_focus_break(&mut e);
+            if kind == "toggle" {
+                #[cfg(target_os = "windows")]
+                e.focus_break.explicit_resume();
+                e.toggle();
+            } else {
+                e.reset();
+            }
+            drop(e);
+            #[cfg(target_os = "windows")]
+            if let Some(id) = id {
+                focus_break_windows::close_windows(&app, id);
+            }
+        }
         "history-show" => {
             rt.history_hovered.store(true, Ordering::Relaxed);
             rt.history_hover.fetch_add(1, Ordering::Relaxed);
@@ -311,6 +422,22 @@ fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
             broadcast(&app);
             return Ok(());
         }
+        "bring-timer" => {
+            let mut settings = rt.engine.lock().unwrap().settings.clone();
+            if !settings.timer_visible {
+                settings.timer_visible = true;
+                save_settings(app.clone(), settings)?;
+            }
+            if let Some(timer) = app.get_webview_window("timer") {
+                timer.show().map_err(|error| error.to_string())?;
+                // Raise once, leaving the saved window level untouched.
+                #[cfg(target_os = "windows")]
+                focus_break_windows::request_focus(&timer);
+                #[cfg(not(target_os = "windows"))]
+                timer.set_focus().map_err(|error| error.to_string())?;
+            }
+            return Ok(());
+        }
         "settings" => {
             show_settings(&app);
             return Ok(());
@@ -348,6 +475,8 @@ fn perform_action(app: tauri::AppHandle, kind: String) -> Result<(), String> {
             return Ok(());
         }
         "quit" => {
+            #[cfg(target_os = "windows")]
+            interrupt_focus_break(&app);
             persist(&rt)?;
             app.exit(0);
             return Ok(());
@@ -369,6 +498,8 @@ fn perform_preset(app: tauri::AppHandle, minutes: u32) -> Result<(), String> {
     if !PRESETS.contains(&minutes) {
         return Err("errorDuration".into());
     }
+    #[cfg(target_os = "windows")]
+    interrupt_focus_break(&app);
     let rt = app.state::<Runtime>();
     {
         let mut e = rt.engine.lock().unwrap();
@@ -389,6 +520,8 @@ fn update_setting(
 ) -> Result<(), String> {
     if ![
         "defaultMinutes",
+        "breakMinutes",
+        "fullscreenBreakEnabled",
         "idlePauseSecs",
         "idleResetSecs",
         "sound",
@@ -396,6 +529,7 @@ fn update_setting(
         "autostart",
         "autoDetect",
         "timerVisible",
+        "alwaysOnTop",
         "historyEnabled",
         "language",
         "timerSize",
@@ -426,6 +560,10 @@ fn save_settings(app: tauri::AppHandle, mut settings: Settings) -> Result<(), St
     // Position can only be changed by actual native window movement.
     settings.position = rt.engine.lock().unwrap().settings.position;
     let old = rt.engine.lock().unwrap().settings.clone();
+    #[cfg(target_os = "windows")]
+    let timer_context_changed = old.default_minutes != settings.default_minutes
+        || old.auto_detect != settings.auto_detect
+        || (old.timer_visible && !settings.timer_visible);
     if old.autostart != settings.autostart {
         let result = if settings.autostart {
             app.autolaunch().enable()
@@ -434,16 +572,40 @@ fn save_settings(app: tauri::AppHandle, mut settings: Settings) -> Result<(), St
         };
         result.map_err(|e| format!("errorAutostart: {e}"))?;
     }
-    rt.engine
-        .lock()
-        .unwrap()
-        .apply_preferences(settings.clone());
-    if let Err(error) = persist(&rt) {
-        rt.engine.lock().unwrap().update(old.clone());
-        if old.autostart {
-            let _ = app.autolaunch().enable();
+    let level_changed = old.always_on_top != settings.always_on_top;
+    let apply_and_save = (|| {
+        if level_changed {
+            apply_timer_window_levels(&app, settings.always_on_top)?;
+        }
+        // Don't expose an unsaved switch state to the timer/release workers.
+        // Closing native windows happens only after a successful save.
+        let mut e = rt.engine.lock().map_err(|_| "errorConnect")?;
+        e.save_preferences(settings.clone(), |current| persist_engine(&rt, current))?;
+        #[cfg(target_os = "windows")]
+        let ended_break = if !settings.fullscreen_break_enabled {
+            e.apply_saved_break_preference(focus_break_windows::clock_ms())
+        } else if timer_context_changed {
+            finish_focus_break(&mut e)
         } else {
-            let _ = app.autolaunch().disable();
+            None
+        };
+        drop(e);
+        #[cfg(target_os = "windows")]
+        if let Some(id) = ended_break {
+            focus_break_windows::close_windows(&app, id);
+        }
+        Ok::<(), String>(())
+    })();
+    if let Err(error) = apply_and_save {
+        if level_changed {
+            let _ = apply_timer_window_levels(&app, old.always_on_top);
+        }
+        if old.autostart != settings.autostart {
+            if old.autostart {
+                let _ = app.autolaunch().enable();
+            } else {
+                let _ = app.autolaunch().disable();
+            }
         }
         return Err(error);
     }
@@ -487,7 +649,10 @@ fn save_settings(app: tauri::AppHandle, mut settings: Settings) -> Result<(), St
             }
         }
         if settings.timer_visible {
-            let _ = w.show();
+            // A normal timer shouldn't jump to the front on unrelated edits.
+            if !w.is_visible().unwrap_or(false) {
+                let _ = w.show();
+            }
         } else {
             let _ = w.hide();
         }
@@ -676,6 +841,101 @@ fn shape_overlay(w: &WebviewWindow) {
     let _ = w;
 }
 
+fn timer_always_on_top(app: &tauri::AppHandle) -> bool {
+    app.state::<Runtime>()
+        .engine
+        .lock()
+        .unwrap()
+        .settings
+        .always_on_top
+}
+
+fn sync_overlay_level(window: &WebviewWindow, pin_timer: bool) -> Result<(), String> {
+    window
+        .set_always_on_top(window_levels::overlay_is_topmost(window.label(), pin_timer))
+        .map_err(|error| format!("errorWindowLevel: {error}"))
+}
+
+fn apply_timer_window_levels(app: &tauri::AppHandle, pin_timer: bool) -> Result<(), String> {
+    let updated = window_levels::apply_timer_levels(pin_timer, |label, topmost| {
+        if let Some(window) = app.get_webview_window(label) {
+            window
+                .set_always_on_top(topmost)
+                .map_err(|error| format!("errorWindowLevel: {error}"))
+        } else {
+            Ok(())
+        }
+    });
+    #[cfg(target_os = "windows")]
+    preserve_break_order(app);
+    updated
+}
+
+#[cfg(target_os = "windows")]
+fn raise_topmost_without_activation(window: &WebviewWindow) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    if let Ok(hwnd) = window.hwnd() {
+        // HWND_TOPMOST; keep current geometry, don't steal keyboard focus.
+        unsafe { SetWindowPos(hwnd.0 as isize, -1, 0, 0, 0, 0, 0x0013) };
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn active_focus_break(app: &tauri::AppHandle) -> Option<u64> {
+    app.state::<Runtime>()
+        .engine
+        .lock()
+        .unwrap()
+        .focus_break
+        .plan()
+        .filter(|p| p.phase(focus_break_windows::clock_ms()) == focus_break::Phase::Active)
+        .map(|p| p.id)
+}
+
+#[cfg(target_os = "windows")]
+fn preserve_break_order_now(app: &tauri::AppHandle, id: u64) {
+    for (label, window) in app.webview_windows() {
+        if focus_break_windows::window_id(&label) == Some(id)
+            && window.is_visible().unwrap_or(false)
+        {
+            raise_topmost_without_activation(&window);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn preserve_break_order(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(id) = active_focus_break(&handle) {
+            preserve_break_order_now(&handle, id);
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn order_timer_popup(app: &tauri::AppHandle, window: WebviewWindow) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(id) = active_focus_break(&handle) {
+            preserve_break_order_now(&handle, id);
+        } else if timer_always_on_top(&handle) && window.is_visible().unwrap_or(false) {
+            raise_topmost_without_activation(&window);
+        }
+    });
+}
+
 fn overlay(
     app: &tauri::AppHandle,
     label: &str,
@@ -696,7 +956,10 @@ fn overlay(
     .resizable(false)
     .minimizable(false)
     .maximizable(false)
-    .always_on_top(true)
+    .always_on_top(window_levels::overlay_is_topmost(
+        label,
+        timer_always_on_top(app),
+    ))
     .skip_taskbar(true)
     .focused(false)
     .focusable(label == "timer")
@@ -835,70 +1098,21 @@ fn show_history(app: &tauri::AppHandle, on_completion: bool) -> Result<(), Strin
         }
         let _ = popup.set_position(PhysicalPosition::new(x, y));
     }
+    sync_overlay_level(&popup, timer_always_on_top(app))?;
     popup
         .show()
         .map_err(|e| format!("errorHistoryWindow: {e}"))?;
     glass(&popup);
-    // The break notice and history are separate topmost native windows.
-    // Raise history above the notice, but keep the time selector above both.
     #[cfg(target_os = "windows")]
-    {
-        let raised = popup.clone();
-        let _ = app.run_on_main_thread(move || {
-            #[link(name = "user32")]
-            extern "system" {
-                fn SetWindowPos(
-                    hwnd: isize,
-                    after: isize,
-                    x: i32,
-                    y: i32,
-                    width: i32,
-                    height: i32,
-                    flags: u32,
-                ) -> i32;
-            }
-            if let Ok(hwnd) = raised.hwnd() {
-                unsafe {
-                    let _ = SetWindowPos(hwnd.0 as isize, -1, 0, 0, 0, 0, 0x0013);
-                }
-            }
-        });
-    }
+    order_timer_popup(app, popup);
     keep_selector_above_history(app);
     Ok(())
 }
 
-// Windows keeps frameless overlays in the topmost band. Explicitly reorder the
-// selector after each history/selector show, rather than relying on show order.
 fn keep_selector_above_history(app: &tauri::AppHandle) {
     #[cfg(target_os = "windows")]
-    {
-        let Some(selector) = app.get_webview_window("selector") else {
-            return;
-        };
-        if !selector.is_visible().unwrap_or(false) {
-            return;
-        }
-        let _ = app.run_on_main_thread(move || {
-            #[link(name = "user32")]
-            extern "system" {
-                fn SetWindowPos(
-                    hwnd: isize,
-                    after: isize,
-                    x: i32,
-                    y: i32,
-                    width: i32,
-                    height: i32,
-                    flags: u32,
-                ) -> i32;
-            }
-            if let Ok(hwnd) = selector.hwnd() {
-                // HWND_TOPMOST, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
-                unsafe {
-                    let _ = SetWindowPos(hwnd.0 as isize, -1, 0, 0, 0, 0, 0x0013);
-                }
-            }
-        });
+    if let Some(selector) = app.get_webview_window("selector") {
+        order_timer_popup(app, selector);
     }
     #[cfg(not(target_os = "windows"))]
     let _ = app;
@@ -935,6 +1149,9 @@ fn show_selector(app: &tauri::AppHandle) {
         }
         let _ = selector.set_position(PhysicalPosition::new(x, y));
     }
+    if sync_overlay_level(&selector, timer_always_on_top(app)).is_err() {
+        return;
+    }
     let _ = selector.show();
     keep_selector_above_history(app);
     let _ = app.emit("selector-show", ());
@@ -968,6 +1185,8 @@ fn notify(app: &tauri::AppHandle, sound: bool) {
         }
         let _ = app.emit("break", ());
         let _ = w.show();
+        #[cfg(target_os = "windows")]
+        preserve_break_order(app);
         // Reapply after positioning/showing, including on monitors with different DPI.
         glass(&w);
         *app.state::<Runtime>().notification_started.lock().unwrap() = Some(Instant::now());
@@ -1037,6 +1256,7 @@ fn update_menu(app: &tauri::AppHandle) {
             settings.timer_visible,
             None::<&str>,
         )?;
+        let bring = MenuItem::with_id(app, "bring-timer", tr("bringTimer"), true, None::<&str>)?;
         let presets = Submenu::new(app, tr("duration"), true)?;
         for m in PRESETS {
             presets.append(&CheckMenuItem::with_id(
@@ -1052,7 +1272,9 @@ fn update_menu(app: &tauri::AppHandle) {
         let quit = MenuItem::with_id(app, "quit", tr("quit"), true, None::<&str>)?;
         Menu::with_items(
             app,
-            &[&toggle, &reset, &auto, &visible, &presets, &settings, &quit],
+            &[
+                &toggle, &reset, &auto, &visible, &bring, &presets, &settings, &quit,
+            ],
         )
     };
     if let (Ok(menu), Some(tray)) = (build(), app.tray_by_id("ambient")) {
@@ -1087,7 +1309,11 @@ pub fn run() {
             get_drag_origin,
             move_timer,
             set_theme,
-            clear_history_slot
+            clear_history_slot,
+            get_focus_break,
+            focus_break_ready,
+            cancel_focus_break,
+            disable_focus_break
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -1142,6 +1368,8 @@ pub fn run() {
                 history_hovered: AtomicBool::new(false),
                 completion_history_until: Mutex::new(None),
                 reward_generation: AtomicU64::new(0),
+                #[cfg(target_os = "windows")]
+                focus_break_ready: Mutex::new(std::collections::HashSet::new()),
             });
             // Only the small timer owns a WebView while resident. Temporary
             // windows are created on demand and destroyed after use.
@@ -1217,6 +1445,30 @@ pub fn run() {
                     {
                         dismiss_notification(&handle);
                     }
+                    #[cfg(target_os = "windows")]
+                    let (due, status, charged, track, plan, abort) = {
+                        let mut e = rt.engine.lock().unwrap();
+                        let (due, plan, abort) =
+                            e.tick_windows((clock * 1_000.).round() as u64, delta, idle, locked);
+                        (
+                            due,
+                            e.status,
+                            e.charged_secs,
+                            e.settings.history_enabled,
+                            plan,
+                            abort,
+                        )
+                    };
+                    #[cfg(target_os = "windows")]
+                    {
+                        if let Some(id) = abort {
+                            focus_break_windows::close_windows(&handle, id);
+                        }
+                        if let Some(plan) = plan {
+                            focus_break_windows::run(handle.clone(), plan);
+                        }
+                    }
+                    #[cfg(not(target_os = "windows"))]
                     let (due, status, charged, track) = {
                         let mut e = rt.engine.lock().unwrap();
                         let due = e.tick(delta, idle, locked);
@@ -1346,7 +1598,15 @@ pub fn run() {
             }
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
+                #[cfg(target_os = "windows")]
+                if let Some(id) = focus_break_windows::window_id(window.label()) {
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || focus_break_windows::cancel(&app, id));
+                    return;
+                }
                 if window.label() == "timer" {
+                    #[cfg(target_os = "windows")]
+                    interrupt_focus_break(window.app_handle());
                     if let Some(history) = window.app_handle().get_webview_window("history") {
                         let _ = history.hide();
                     }
@@ -1358,6 +1618,27 @@ pub fn run() {
                     broadcast(window.app_handle());
                 } else {
                     let _ = window.destroy();
+                }
+            }
+            #[cfg(target_os = "windows")]
+            tauri::WindowEvent::Destroyed => {
+                if let Some(id) = focus_break_windows::window_id(window.label()) {
+                    let app = window.app_handle().clone();
+                    // Bulk teardown also destroys the other displays; ignore its
+                    // follow-up events and avoid nested window dispatch.
+                    std::thread::spawn(move || {
+                        if app
+                            .state::<Runtime>()
+                            .engine
+                            .lock()
+                            .unwrap()
+                            .focus_break
+                            .plan()
+                            .is_some_and(|plan| plan.id == id)
+                        {
+                            focus_break_windows::cancel(&app, id);
+                        }
+                    });
                 }
             }
             tauri::WindowEvent::Moved(p) if window.label() == "timer" => {

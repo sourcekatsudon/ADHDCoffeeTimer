@@ -12,6 +12,8 @@ export type Settings = {
   timerSize: TimerSize;
   minutes: number;
   defaultMinutes: number;
+  breakMinutes: number;
+  fullscreenBreakEnabled: boolean;
   lastManualMinutes: number | null;
   theme: ThemeId;
   idlePauseSecs: number;
@@ -21,6 +23,7 @@ export type Settings = {
   autostart: boolean;
   autoDetect: boolean;
   timerVisible: boolean;
+  alwaysOnTop: boolean;
   historyEnabled: boolean;
   position: [number, number] | null;
 };
@@ -35,6 +38,7 @@ export type Snapshot = {
   /** Native 1 Hz event timestamps: no separate WebView clock timer required. */
   clockMs?: number;
   debug: boolean;
+  focusBreakAvailable?: boolean;
   error: string | null;
 };
 export const initial: Snapshot = {
@@ -43,6 +47,8 @@ export const initial: Snapshot = {
     timerSize: 'L',
     minutes: 25,
     defaultMinutes: 25,
+    breakMinutes: 1,
+    fullscreenBreakEnabled: true,
     lastManualMinutes: null,
     theme: 'mist-blue',
     idlePauseSecs: 90,
@@ -52,6 +58,7 @@ export const initial: Snapshot = {
     autostart: true,
     autoDetect: true,
     timerVisible: true,
+    alwaysOnTop: false,
     historyEnabled: true,
     position: null,
   },

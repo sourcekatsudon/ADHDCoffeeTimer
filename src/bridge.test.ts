@@ -36,3 +36,39 @@ it('native timer ticks preserve large history and settings references', async ()
   expect(next.history).toBe(history);
   expect(next.settings).toBe(previous.settings);
 });
+
+it('changes always-on-top without changing the rest or work settings', async () => {
+  const bridge = await import('./bridge');
+  const snapshots: Snapshot[] = [];
+  const off = await bridge.subscribe((s) => snapshots.push(s));
+  try {
+    expect(snapshots[0].settings.alwaysOnTop).toBe(false);
+    const existing = { ...snapshots[0].settings };
+    await bridge.updateSetting('alwaysOnTop', true);
+    expect(snapshots[1].settings).toEqual({ ...existing, alwaysOnTop: true });
+    await bridge.updateSetting('alwaysOnTop', false);
+    expect(snapshots[2].settings).toEqual(existing);
+  } finally {
+    off();
+  }
+});
+
+it('disables and reenables fullscreen breaks without forgetting duration or window level', async () => {
+  const bridge = await import('./bridge');
+  const snapshots: Snapshot[] = [];
+  const off = await bridge.subscribe((s) => snapshots.push(s));
+  try {
+    expect(snapshots.at(-1)?.settings.fullscreenBreakEnabled).toBe(true);
+    await bridge.updateSetting('breakMinutes', 13);
+    await bridge.updateSetting('alwaysOnTop', true);
+    const existing = { ...snapshots.at(-1)!.settings };
+    await bridge.updateSetting('fullscreenBreakEnabled', false);
+    expect(snapshots.at(-1)!.settings).toEqual({ ...existing, fullscreenBreakEnabled: false });
+    await bridge.updateSetting('fullscreenBreakEnabled', true);
+    expect(snapshots.at(-1)!.settings).toEqual(existing);
+  } finally {
+    await bridge.updateSetting('breakMinutes', 1);
+    await bridge.updateSetting('alwaysOnTop', false);
+    off();
+  }
+});
