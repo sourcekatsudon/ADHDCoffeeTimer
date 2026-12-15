@@ -16,6 +16,8 @@ pub const THEMES: [&str; 7] = [
 pub struct Settings {
     pub minutes: u32,
     pub default_minutes: u32,
+    pub break_minutes: u32,
+    pub fullscreen_break_enabled: bool,
     pub last_manual_minutes: Option<u32>,
     pub theme: String,
     pub language: String,
@@ -27,6 +29,7 @@ pub struct Settings {
     pub autostart: bool,
     pub auto_detect: bool,
     pub timer_visible: bool,
+    pub always_on_top: bool,
     pub history_enabled: bool,
     pub position: Option<(i32, i32)>,
 }
@@ -35,6 +38,8 @@ impl Default for Settings {
         Self {
             minutes: 25,
             default_minutes: 25,
+            break_minutes: 1,
+            fullscreen_break_enabled: true,
             last_manual_minutes: None,
             theme: "mist-blue".into(),
             language: "ja".into(),
@@ -46,6 +51,7 @@ impl Default for Settings {
             autostart: true,
             auto_detect: true,
             timer_visible: true,
+            always_on_top: false,
             history_enabled: true,
             position: None,
         }
@@ -83,6 +89,9 @@ impl Settings {
         {
             return Err("errorIdle".into());
         }
+        if !(1..=30).contains(&self.break_minutes) {
+            return Err("errorBreakDuration".into());
+        }
         // Displayed strength is opacity * 150%; legacy 1.0 stays visually 150%.
         if !self.opacity.is_finite() || !(0.3..=(200. / 150.)).contains(&self.opacity) {
             return Err("errorOpacity".into());
@@ -112,6 +121,7 @@ pub struct Snapshot {
     pub history: Vec<crate::history::HistoryCell>,
     pub reward_slot: Option<i64>,
     pub debug: bool,
+    pub focus_break_available: bool,
     pub error: Option<String>,
 }
 
@@ -134,6 +144,8 @@ pub struct Engine {
     awaiting_input: bool,
     pub error: Option<String>,
     pub charged_secs: f64,
+    #[cfg(any(target_os = "windows", test))]
+    pub focus_break: crate::focus_break::FocusBreak,
 }
 impl Engine {
     pub fn new(
@@ -157,6 +169,8 @@ impl Engine {
             awaiting_input: true,
             error: None,
             charged_secs: 0.0,
+            #[cfg(any(target_os = "windows", test))]
+            focus_break: Default::default(),
         };
         if let Some(c) = saved {
             if c.remaining.is_finite() && c.remaining > 0.0 {
@@ -184,6 +198,7 @@ impl Engine {
             history: Vec::new(),
             reward_slot: None,
             debug: self.debug_duration.is_some(),
+            focus_break_available: cfg!(target_os = "windows"),
             error: self.error.clone(),
         }
     }
@@ -239,6 +254,57 @@ impl Engine {
         }
         self.update(settings);
     }
+    pub fn save_preferences(
+        &mut self,
+        settings: Settings,
+        persist: impl FnOnce(&Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let old = self.settings.clone();
+        self.apply_preferences(settings);
+        if let Err(error) = persist(self) {
+            self.update(old);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    pub fn apply_saved_break_preference(&mut self, clock_ms: u64) -> Option<u64> {
+        if self.settings.fullscreen_break_enabled {
+            return None;
+        }
+        let id = self.focus_break.plan().map(|p| p.id);
+        if let Some(id) = id {
+            self.focus_break.finish(id, clock_ms);
+        }
+        // OFF restores ordinary activity detection, without a break's separate
+        // fresh-input latch. Enabling never schedules a break on its own.
+        self.focus_break.explicit_resume();
+        id
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    pub fn disable_break_from_window(
+        &mut self,
+        id: u64,
+        clock_ms: u64,
+        persist: impl FnOnce(&Self) -> Result<(), String>,
+    ) -> Result<u64, String> {
+        use crate::focus_break::Phase;
+        if !self
+            .focus_break
+            .plan()
+            .is_some_and(|p| p.id == id && p.phase(clock_ms) == Phase::Active)
+        {
+            return Err("errorUnknownAction".into());
+        }
+        let mut settings = self.settings.clone();
+        settings.fullscreen_break_enabled = false;
+        self.save_preferences(settings, persist)?;
+        self.apply_saved_break_preference(clock_ms);
+        Ok(id)
+    }
+
     pub fn set_theme(&mut self, theme: String) -> Result<(), String> {
         if !THEMES.contains(&theme.as_str()) {
             return Err("errorTheme".into());
@@ -246,6 +312,46 @@ impl Engine {
         self.settings.theme = theme;
         Ok(())
     }
+    #[cfg(any(target_os = "windows", test))]
+    pub fn tick_windows(
+        &mut self,
+        clock_ms: u64,
+        elapsed: f64,
+        idle: Option<f64>,
+        locked: bool,
+    ) -> (bool, Option<crate::focus_break::Plan>, Option<u64>) {
+        self.charged_secs = 0.;
+        if let Some(plan) = self.focus_break.plan() {
+            if locked || elapsed > 5. || idle.is_none() || self.focus_break.watchdog_due(clock_ms) {
+                self.focus_break.finish(plan.id, clock_ms);
+                self.status = if locked || elapsed > 5. {
+                    Status::Away
+                } else {
+                    Status::Waiting
+                };
+                return (false, None, Some(plan.id));
+            }
+            return (false, None, None);
+        }
+
+        if locked || elapsed > 5. || idle.is_none() {
+            return (self.tick(elapsed, idle, locked), None, None);
+        }
+        if !self.focus_break.accepts_input(clock_ms, idle) {
+            return (false, None, None);
+        }
+        let due = self.tick(elapsed, idle, locked);
+        let plan = if due && self.settings.fullscreen_break_enabled {
+            self.awaiting_input = true;
+            self.status = Status::Waiting;
+            self.focus_break
+                .schedule(clock_ms, self.settings.break_minutes)
+        } else {
+            None
+        };
+        (due, plan, None)
+    }
+
     /// Called at 1 Hz with monotonic elapsed time and a single OS idle-age sample.
     /// No key codes, cursor positions, or input events enter this state machine.
     pub fn tick(&mut self, elapsed: f64, idle: Option<f64>, locked: bool) -> bool {
@@ -329,12 +435,200 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn old_settings_default_to_one_minute_and_round_trip_a_new_duration() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"minutes":30,"defaultMinutes":30}"#).unwrap();
+        assert_eq!(settings.break_minutes, 1);
+        assert_eq!(settings.default_minutes, 30);
+        settings.break_minutes = 4;
+        settings.validate().unwrap();
+        let settings: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert_eq!(settings.break_minutes, 4);
+    }
+
+    #[test]
+    fn windows_break_holds_all_new_charges_and_requires_fresh_input_after_release() {
+        let mut e = engine();
+        e.toggle();
+        e.remaining = 0.25;
+        let (due, plan, _) = e.tick_windows(10_000, 1., Some(0.), false);
+        assert!(due);
+        let plan = plan.unwrap();
+        assert_eq!(e.completed, 1);
+        let next = e.remaining;
+        assert!(!e.tick_windows(24_999, 1., Some(0.), false).0);
+        assert!(!e.tick_windows(25_000, 1., Some(0.), false).0);
+        assert_eq!(e.remaining, next);
+        assert_eq!(e.charged_secs, 0.);
+        assert!(e.focus_break.finish(plan.id, 75_000));
+        e.tick_windows(76_000, 1., Some(1.), false);
+        assert_eq!(e.status, Status::Waiting);
+        assert_eq!(e.charged_secs, 0.);
+        e.tick_windows(77_000, 1., Some(0.), false);
+        assert_eq!(e.status, Status::Running);
+        assert_eq!(e.charged_secs, 0.);
+        e.tick_windows(78_000, 1., Some(1.), false);
+        assert_eq!(e.remaining, next - 1.);
+        assert_eq!(e.completed, 1);
+    }
+
+    #[test]
+    fn legacy_settings_keep_fullscreen_break_enabled_and_off_survives_restart() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"breakMinutes":7,"alwaysOnTop":true}"#).unwrap();
+        assert!(settings.fullscreen_break_enabled);
+        settings.fullscreen_break_enabled = false;
+        let settings: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(!settings.fullscreen_break_enabled);
+        assert_eq!(settings.break_minutes, 7);
+        assert!(settings.always_on_top);
+    }
+
+    #[test]
+    fn fullscreen_break_off_keeps_completion_and_records_the_next_cycle() {
+        let mut e = engine();
+        e.settings.fullscreen_break_enabled = false;
+        e.toggle();
+        e.remaining = 0.5;
+        let (due, plan, _) = e.tick_windows(10_000, 1., Some(0.), false);
+        assert!(due); // Ordinary completion notice/reward still uses this signal.
+        assert_eq!(e.completed, 1);
+        assert!(plan.is_none());
+        assert_eq!(e.status, Status::Running);
+        let next = e.remaining;
+        let mut history = crate::history::WorkHistory::default();
+        for tick in 1..=3 {
+            assert!(!e.tick_windows(10_000 + tick * 1_000, 1., Some(0.), false).0);
+            let _ = history.record(9_000. + tick as f64, e.charged_secs);
+        }
+        assert_eq!(e.remaining, next - 3.);
+        assert_eq!(history.visible(9_004)[0].seconds, 3.);
+    }
+
+    #[test]
+    fn disabling_ends_pending_or_active_break_and_enabling_waits_for_next_completion() {
+        for when in [12_000, 30_000] {
+            let mut e = engine();
+            e.toggle();
+            e.remaining = 0.25;
+            let original = e.tick_windows(10_000, 1., Some(0.), false).1.unwrap();
+            let mut off = e.settings.clone();
+            off.fullscreen_break_enabled = false;
+            e.save_preferences(off, |_| Ok(())).unwrap();
+            assert_eq!(e.apply_saved_break_preference(when), Some(original.id));
+            assert!(e.focus_break.plan().is_none());
+            assert!(e.apply_saved_break_preference(when).is_none());
+            e.tick_windows(when + 1_000, 1., Some(0.5), false);
+            assert_eq!(e.status, Status::Running);
+
+            let mut on = e.settings.clone();
+            on.fullscreen_break_enabled = true;
+            e.save_preferences(on, |_| Ok(())).unwrap();
+            assert!(e.apply_saved_break_preference(when + 2_000).is_none());
+            assert!(e.focus_break.plan().is_none());
+            e.remaining = 0.5;
+            let next = e
+                .tick_windows(when + 3_000, 1., Some(0.0), false)
+                .1
+                .unwrap();
+            assert_ne!(next.id, original.id);
+        }
+    }
+
+    #[test]
+    fn fullscreen_disable_must_match_the_active_generation_and_commit_once() {
+        let mut e = engine();
+        e.toggle();
+        e.settings.break_minutes = 4;
+        e.remaining = 0.25;
+        let plan = e.tick_windows(10_000, 1., Some(0.), false).1.unwrap();
+        assert!(e
+            .disable_break_from_window(plan.id, 12_000, |_| panic!("pending"))
+            .is_err());
+        assert!(e
+            .disable_break_from_window(plan.id + 1, 28_000, |_| panic!("stale"))
+            .is_err());
+        assert!(e
+            .disable_break_from_window(plan.id, 28_000, |_| Err("disk full".into()))
+            .is_err());
+        assert!(e.settings.fullscreen_break_enabled);
+        assert_eq!(e.focus_break.plan(), Some(plan));
+        let completed = e
+            .disable_break_from_window(plan.id, 30_000, |e| {
+                assert!(!e.settings.fullscreen_break_enabled);
+                assert_eq!(e.settings.break_minutes, 4);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(completed, plan.id);
+        assert!(!e.settings.fullscreen_break_enabled);
+        assert!(e.focus_break.plan().is_none());
+        assert!(e
+            .disable_break_from_window(plan.id, 30_000, |_| panic!("already closed"))
+            .is_err());
+    }
+
+    #[test]
+    fn one_time_skip_does_not_disable_fullscreen_break_from_another_window() {
+        let mut e = engine();
+        e.toggle();
+        e.remaining = 0.25;
+        let plan = e.tick_windows(10_000, 1., Some(0.), false).1.unwrap();
+        assert!(e.focus_break.finish(plan.id, 30_000));
+        assert!(e.settings.fullscreen_break_enabled);
+        assert!(e
+            .disable_break_from_window(plan.id, 30_000, |_| panic!("second screen"))
+            .is_err());
+        assert!(e.settings.fullscreen_break_enabled);
+    }
+
+    #[test]
+    fn failed_fullscreen_break_save_rolls_back_without_releasing_the_plan() {
+        let mut e = engine();
+        e.toggle();
+        e.remaining = 0.25;
+        let original = e.tick_windows(10_000, 1., Some(0.), false).1.unwrap();
+        let mut settings = e.settings.clone();
+        settings.fullscreen_break_enabled = false;
+        assert!(e
+            .save_preferences(settings, |pending| {
+                assert!(!pending.settings.fullscreen_break_enabled);
+                Err("simulated save failure".into())
+            })
+            .is_err());
+        assert!(e.settings.fullscreen_break_enabled);
+        assert_eq!(e.focus_break.plan(), Some(original));
+        assert_eq!(e.status, Status::Waiting);
+        assert_eq!(e.completed, 1);
+    }
+
+    #[test]
+    fn windows_sleep_and_lock_invalidate_the_pending_plan() {
+        for (elapsed, locked) in [(30., false), (1., true)] {
+            let mut e = engine();
+            e.toggle();
+            e.remaining = 0.25;
+            let plan = e.tick_windows(10_000, 1., Some(0.), false).1.unwrap();
+            assert_eq!(
+                e.tick_windows(35_000, elapsed, Some(0.), locked).2,
+                Some(plan.id)
+            );
+            assert!(e.focus_break.plan().is_none());
+            assert_eq!(e.charged_secs, 0.);
+            assert_eq!(e.completed, 1);
+        }
+    }
+
+    #[test]
     fn language_and_size_defaults_preserve_legacy_settings() {
         let settings: super::Settings = serde_json::from_str(r#"{"minutes":30}"#).unwrap();
         let json = serde_json::to_value(settings).unwrap();
         assert_eq!(json["language"], "ja");
         assert_eq!(json["timerSize"], "L");
         assert_eq!(json["historyEnabled"], true);
+        assert_eq!(json["alwaysOnTop"], false);
     }
 
     #[test]

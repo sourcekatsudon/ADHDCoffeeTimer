@@ -17,6 +17,7 @@ import {
 } from './model';
 import { MiniHistory, HistoryView } from './history';
 import { SyncSettings, connectedPc, syncNow } from './sync';
+import { FocusBreakView } from './focus-break';
 import './style.css';
 
 type IconName = 'coffee' | 'pause' | 'play' | 'check' | 'settings' | 'close' | 'reset' | 'leaf';
@@ -518,6 +519,7 @@ function SettingsView({ state }: { state: Snapshot }) {
     );
   }, [state.settings, acknowledged]);
   const s = { ...state.settings, ...draft };
+  const fullscreenBreakEnabled = s.fullscreenBreakEnabled ?? true;
   const t = translate(s.language);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
@@ -537,8 +539,15 @@ function SettingsView({ state }: { state: Snapshot }) {
         acknowledge((n) => n + 1);
       })
       .catch((e) => {
-        if (revisions.current[key] === revision)
-          setFieldErrors((current) => ({ ...current, [key]: String(e) }));
+        if (revisions.current[key] !== revision) return;
+        setFieldErrors((current) => ({ ...current, [key]: String(e) }));
+        if (key === 'alwaysOnTop' || key === 'fullscreenBreakEnabled') {
+          setDraft((current) => {
+            const next = { ...current };
+            delete next[key];
+            return next;
+          });
+        }
       });
   };
   return (
@@ -669,6 +678,29 @@ function SettingsView({ state }: { state: Snapshot }) {
             </div>
           </div>
         </section>
+        {state.focusBreakAvailable && (
+          <section className="setting-group">
+            <div className="setting-row">
+              <div>
+                <span>{t('fullscreenBreakEnabled')}</span>
+                <small>{t('focusBreakHint')}</small>
+              </div>
+              <Toggle checked={fullscreenBreakEnabled}
+                onChange={(v) => set('fullscreenBreakEnabled', v)}
+                label={t('fullscreenBreakEnabled')} />
+            </div>
+            <div className="setting-row">
+              <label htmlFor="focus-break-duration">{t('focusBreakDuration')}</label>
+              <div className="number-field"><select id="focus-break-duration" value={s.breakMinutes}
+                disabled={!fullscreenBreakEnabled}
+                onChange={(e) => set('breakMinutes', Number(e.currentTarget.value))}>
+                {Array.from({ length: 30 }, (_, i) => (
+                  <option key={i + 1} value={i + 1}>{i + 1} {t('minutesUnit')}</option>
+                ))}
+              </select></div>
+            </div>
+          </section>
+        )}
         <section className="setting-group">
           <div className="theme-setting">
             <span>{t('theme')}</span>
@@ -753,6 +785,17 @@ function SettingsView({ state }: { state: Snapshot }) {
                 </button>
               ))}
             </div>
+          </div>
+          <div className="setting-row">
+            <div>
+              <span>{t('alwaysOnTop')}</span>
+              <small>{t('alwaysOnTopHint')}</small>
+            </div>
+            <Toggle
+              checked={s.alwaysOnTop ?? false}
+              onChange={(v) => set('alwaysOnTop', v)}
+              label={t('alwaysOnTop')}
+            />
           </div>
           <div className="setting-row compact">
             <span>{t('timerVisible')}</span>
@@ -983,4 +1026,6 @@ function App() {
     );
   return <Timer state={state} />;
 }
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  new URLSearchParams(location.search).get('view') === 'focus-break' ? <FocusBreakView /> : <App />,
+);

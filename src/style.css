@@ -1778,3 +1778,127 @@ body[data-platform='mac'][data-view='timer'] .capsule.glass {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+
+/* A normal transparent desktop window. Every pixel has alpha and accepts
+   clicks; no part of this scrim is a click-through hot spot. */
+.focus-break {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 16px;
+  background: rgba(3, 4, 8, .76);
+  color: #fffbf9;
+}
+.focus-break-panel {
+  width: min(100%, 420px);
+  display: grid;
+  justify-items: center;
+  gap: clamp(5px, 2vh, 16px);
+  padding: clamp(12px, 4vh, 32px) clamp(12px, 5vw, 48px);
+  border-radius: clamp(22px, 5vw, 36px);
+  border: 1px solid rgba(255, 255, 255, .19);
+  background: linear-gradient(150deg, rgba(244, 243, 255, .10), rgba(26, 24, 32, .54) 70%);
+  box-shadow: 0 20px 80px #0008, inset 0 1px 0 #fff2;
+}
+.focus-break-panel h1 {
+  font-size: clamp(15px, 3vh, 23px);
+  font-weight: 600;
+  letter-spacing: .14em;
+  margin: 0;
+}
+.focus-break-dial {
+  position: relative;
+  width: min(280px, 47vh, 68vw);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 11%, transparent), transparent 68%);
+}
+.focus-break-dial svg {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke-width: 2.5;
+}
+.focus-break-track { stroke: rgba(255, 255, 255, .18); }
+.focus-break-progress {
+  stroke: var(--ring);
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 6px var(--glow));
+  transition: stroke-dasharray .13s linear;
+}
+.focus-break-readout { display: grid; justify-items: center; line-height: 1; }
+.focus-break-readout span {
+  font-size: clamp(27px, 11vh, 78px);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.07em;
+  padding-inline-end: .07em;
+}
+.focus-break-readout small { margin-top: .65em; color: #e6deda; }
+.focus-break-actions {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.focus-break-panel .focus-break-skip {
+  position: relative;
+  padding-inline: 32px;
+  width: 100%;
+  min-height: clamp(42px, 9vh, 60px);
+  border: 1px solid #fff6;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .11);
+  box-shadow: inset 0 1px #fff2;
+  color: inherit;
+  font-size: clamp(15px, 2.8vh, 19px);
+  font-weight: 600;
+  cursor: pointer;
+}
+.focus-break-panel .focus-break-skip:hover { background: rgba(255, 255, 255, .21); }
+.focus-break-panel .focus-break-disable {
+  min-height: 34px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #eadfdb;
+  font-size: 14px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.focus-break-panel .focus-break-disable:hover { background: #fff1; }
+.focus-break-panel .focus-break-disable:disabled { opacity: .6; cursor: wait; }
+.focus-break-error { font-size: 13px; margin: 0; color: #ffd2c5; text-align: center; }
+.focus-break-panel button:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; }
+.focus-break-key {
+  position: absolute;
+  inset-inline-end: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: #ded7d7;
+}
+@media (max-height: 360px) {
+  .focus-break { padding-block: 8px; }
+  .focus-break-panel { padding-block: 8px; }
+  .focus-break-dial { width: min(280px, 35vh, 68vw); }
+  .focus-break-actions { gap: 3px; }
+}
+#focus-break-duration {
+  padding: 8px 10px;
+  border: 1px solid #fff6;
+  border-radius: 9px;
+  color: #fff;
+  background: var(--settings-bottom);
+}
+#focus-break-duration:disabled { opacity: .6; }
+@media (prefers-reduced-motion: reduce) {
+  .focus-break-progress { transition: none; }
+}
