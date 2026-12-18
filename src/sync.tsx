@@ -1,21 +1,45 @@
 import { useState } from 'react';
 import { emit } from '@tauri-apps/api/event';
 import type { Snapshot } from './model';
-import { native } from './bridge';
+import { getSyncHistory, native } from './bridge';
 
 export const CLOUD_BASE = 'https://adhd-coffee-focus.vercel.app';
+export const RECENT_SYNC_WINDOW_DAYS = 32;
+export const SYNC_CHUNK_SIZE = 1000;
 const KEY = 'adhd-coffee-sync-v1';
 const DEVICE_KEY = 'adhd-coffee-sync-device-v1';
 const LAST_KEY = 'adhd-coffee-sync-last-v1';
+const SYNCED_OLDER_KEY = 'adhd-coffee-sync-older-through-v1';
 const MIN_INTERVAL_MS = 30 * 60 * 1000; // One upload per 30 minutes, only on linked PCs
 
+export type HistoryCell = Snapshot['history'][number];
 type Connection = { token: string; deviceId: string; expiresAt: number };
-const stored = (): Connection | null => {
+type OlderProgress = { deviceId: string; through: number };
+export type SyncDependencies = {
+  fetchImpl?: typeof fetch;
+  loadHistory?: () => Promise<HistoryCell[]>;
+  nowMs?: () => number;
+  isNative?: boolean;
+  storage?: Storage;
+  chunkSize?: number;
+};
+
+const stored = (storage: Storage = localStorage): Connection | null => {
   try {
-    const value = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Connection | null;
+    const value = JSON.parse(storage.getItem(KEY) ?? 'null') as Connection | null;
     return value && typeof value.token === 'string' && typeof value.deviceId === 'string' ? value : null;
   } catch { return null; }
 };
+function readSyncedOlderThrough(storage: Storage, id: string): number {
+  try {
+    const raw = JSON.parse(storage.getItem(SYNCED_OLDER_KEY) ?? 'null') as OlderProgress | null;
+    if (raw && raw.deviceId === id && Number.isSafeInteger(raw.through)) return raw.through;
+  } catch {}
+  return -1;
+}
+function writeSyncedOlderThrough(storage: Storage, id: string, through: number): void {
+  storage.setItem(SYNCED_OLDER_KEY, JSON.stringify({ deviceId: id, through }));
+}
 function deviceId() {
   let id = localStorage.getItem(DEVICE_KEY);
   if (!id) {
@@ -38,44 +62,119 @@ export async function pairPc(code: string): Promise<void> {
   if (!/^[a-f0-9]{64}$/i.test(data.token)) throw new Error('Invalid device token');
   localStorage.setItem(KEY, JSON.stringify(data));
   localStorage.removeItem(LAST_KEY);
+  localStorage.removeItem(SYNCED_OLDER_KEY);
   if (native) void emit('focus-sync-link-changed').catch(() => {});
 }
 export function disconnectPc() {
   localStorage.removeItem(KEY);
   localStorage.removeItem(LAST_KEY);
+  localStorage.removeItem(SYNCED_OLDER_KEY);
   if (native) void emit('focus-sync-link-changed').catch(() => {});
 }
-export function connectedPc() {
-  const c = stored();
+export function connectedPc(storage: Storage = localStorage) {
+  const c = stored(storage);
   return c !== null && c.expiresAt > Date.now();
 }
-export function lastSyncAt(): number {
-  return Number(localStorage.getItem(LAST_KEY) ?? '0') || 0;
+export function lastSyncAt(storage: Storage = localStorage): number {
+  return Number(storage.getItem(LAST_KEY) ?? '0') || 0;
+}
+
+/** Normalize, deduplicate by max seconds, and separate the standard 32-day
+ * recent sync window (always sent whole) from older offline history (chunked). */
+export function partitionSyncHistory(
+  cells: HistoryCell[],
+  nowSec: number,
+  syncedOlderThrough: number,
+  includeAllOlder: boolean,
+): { recent: HistoryCell[]; older: HistoryCell[] } {
+  const recentCutoff = nowSec - RECENT_SYNC_WINDOW_DAYS * 86400;
+  const bySlot = new Map<number, number>();
+  for (const row of cells) {
+    if (!Number.isSafeInteger(row.start) || row.start < 0 || row.start % 900 !== 0 ||
+        row.start > nowSec + 900 || !Number.isFinite(row.seconds) || row.seconds <= 0) continue;
+    const clamped = Math.min(900, row.seconds);
+    const existing = bySlot.get(row.start);
+    bySlot.set(row.start, existing === undefined ? clamped : Math.max(existing, clamped));
+  }
+  const sorted = Array.from(bySlot, ([start, seconds]) => ({ start, seconds }))
+    .sort((a, b) => a.start - b.start);
+  const recent: HistoryCell[] = [];
+  const older: HistoryCell[] = [];
+  for (const cell of sorted) {
+    if (cell.start >= recentCutoff) {
+      recent.push(cell);
+    } else if (includeAllOlder || cell.start > syncedOlderThrough) {
+      older.push(cell);
+    }
+  }
+  return { recent, older };
+}
+
+export function chunkCells(cells: HistoryCell[], chunkSize = SYNC_CHUNK_SIZE): HistoryCell[][] {
+  const size = Math.max(1, Math.min(3500, Math.floor(chunkSize)));
+  const chunks: HistoryCell[][] = [];
+  for (let i = 0; i < cells.length; i += size) {
+    chunks.push(cells.slice(i, i + size));
+  }
+  return chunks;
 }
 
 let sending = false;
-export async function syncNow(state: Snapshot, force = false): Promise<boolean> {
-  if (!native || !state.settings.historyEnabled) return false;
-  const connection = stored();
-  if (!connection || Date.now() > connection.expiresAt) return false;
+export async function syncNow(
+  state: Snapshot,
+  force = false,
+  deps: SyncDependencies = {},
+): Promise<boolean> {
+  const isNative = deps.isNative ?? native;
+  const storage = deps.storage ?? localStorage;
+  const nowMs = deps.nowMs ?? Date.now;
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const loadHistory = deps.loadHistory ?? getSyncHistory;
+  const chunkSize = deps.chunkSize ?? SYNC_CHUNK_SIZE;
+  if (!isNative || !state.settings.historyEnabled) return false;
+  const connection = stored(storage);
+  if (!connection || nowMs() > connection.expiresAt) return false;
   if (sending) return false;
-  if (!force && Date.now() - lastSyncAt() < MIN_INTERVAL_MS) return false;
+  if (!force && nowMs() - lastSyncAt(storage) < MIN_INTERVAL_MS) return false;
   sending = true;
   try {
-    const history = state.history.filter((row) =>
-      row.start >= Math.floor(Date.now() / 1000) - 32 * 86400 && row.seconds > 0);
-    const response = await fetch(CLOUD_BASE + '/api/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + connection.token },
-      body: JSON.stringify({
-        deviceId: connection.deviceId,
-        deviceName: localStorage.getItem(DEVICE_KEY + '-name') || 'Windows PC',
-        history,
-        historyWindowDays: 32,
-      }),
-    });
-    if (!response.ok) throw await asError(response);
-    localStorage.setItem(LAST_KEY, String(Date.now()));
+    const allCells = await loadHistory();
+    const nowSec = Math.floor(nowMs() / 1000);
+    const syncedOlderThrough = readSyncedOlderThrough(storage, connection.deviceId);
+    const { recent, older } = partitionSyncHistory(allCells, nowSec, syncedOlderThrough, force);
+    const deviceName = storage.getItem(DEVICE_KEY + '-name') || 'Windows PC';
+
+    // A legacy server rejects this payload before changing any records. Even a
+    // full local file can be missing slots that exist only on the server.
+    const postCells = async (historyChunk: HistoryCell[]) => {
+      const response = await fetchImpl(CLOUD_BASE + '/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + connection.token },
+        body: JSON.stringify({ deviceId: connection.deviceId, deviceName, historyChunk }),
+      });
+      if (!response.ok) throw await asError(response);
+      const json = await response.json().catch(() => null) as {
+        ok?: boolean;
+        mergeMode?: string;
+        supportsHistoryChunks?: boolean;
+      } | null;
+      if (json?.ok !== true || json.mergeMode !== 'union-max' || json.supportsHistoryChunks !== true) {
+        throw new Error('The server did not confirm that focus history was saved.');
+      }
+    };
+
+    if (!recent.length && !older.length && !force) return false;
+    if (recent.length || !older.length) await postCells(recent);
+    let progressed = syncedOlderThrough;
+    for (const chunk of chunkCells(older, chunkSize)) {
+      await postCells(chunk);
+      const tail = chunk[chunk.length - 1].start;
+      if (tail > progressed) {
+        progressed = tail;
+        writeSyncedOlderThrough(storage, connection.deviceId, progressed);
+      }
+    }
+    storage.setItem(LAST_KEY, String(nowMs()));
     return true;
   } finally { sending = false; }
 }

@@ -85,6 +85,10 @@ export async function clearHistorySlot(start: number) {
   preview.history = preview.history.filter(item => item.start !== start);
   emitPreview();
 }
+export async function getSyncHistory(): Promise<Snapshot['history']> {
+  if (native) return invoke<Snapshot['history']>('get_sync_history');
+  return preview.history.map((item) => ({ ...item }));
+}
 export async function setTheme(theme: ThemeId) {
   if (native) return invoke('set_theme', { theme });
   preview.settings.theme = theme;

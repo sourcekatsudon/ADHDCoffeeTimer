@@ -4,19 +4,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SLOT_SECONDS: i64 = 15 * 60;
-// Keep 32 calendar days so month-long cloud sync survives local day boundaries.
-const RETAIN_SECONDS: i64 = 32 * 24 * 60 * 60;
+// Small UI snapshots cover the 3-day mini bar and 7-day popup across timezones and DST.
+pub const DISPLAY_WINDOW_SECONDS: i64 = 8 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct WorkHistory {
     /// Unix epoch, floored to a 15-minute boundary -> measured running seconds.
+    /// Retained locally without age-based auto-deletion so offline history is never lost.
     slots: BTreeMap<i64, f64>,
-    /// Explicitly cleared slots must not light up again during an active cycle.
+    /// Explicitly cleared local slots must not light up again during an active cycle.
     removed: BTreeSet<i64>,
-    /// Cache maintenance is independent of the activity snapshot format.
-    #[serde(skip)]
-    last_pruned: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,21 +25,35 @@ pub struct HistoryCell {
 }
 
 impl WorkHistory {
-    pub fn visible(&self, now: i64) -> Vec<HistoryCell> {
+    fn valid_cells_from(&self, oldest: i64, now: i64) -> Vec<HistoryCell> {
+        let lower = oldest.max(0);
+        let upper = now.saturating_add(SLOT_SECONDS);
         self.slots
             .iter()
             .filter(|(start, seconds)| {
-                **start >= now - RETAIN_SECONDS
-                    && **start <= now + SLOT_SECONDS
+                **start >= lower
+                    && **start <= upper
+                    && start.rem_euclid(SLOT_SECONDS) == 0
                     && **seconds > 0.0
                     && seconds.is_finite()
                     && !self.removed.contains(start)
             })
             .map(|(start, seconds)| HistoryCell {
                 start: *start,
-                seconds: *seconds,
+                seconds: seconds.min(SLOT_SECONDS as f64),
             })
             .collect()
+    }
+
+    /// Small display window for the timer capsule (3 days) and popup (7 days).
+    pub fn visible(&self, now: i64) -> Vec<HistoryCell> {
+        self.valid_cells_from(now.saturating_sub(DISPLAY_WINDOW_SECONDS), now)
+    }
+
+    /// All locally retained valid measurements without an age cutoff, so long
+    /// offline history can be uploaded in chunks when reconnecting.
+    pub fn all_cells(&self, now: i64) -> Vec<HistoryCell> {
+        self.valid_cells_from(0, now)
     }
 
     pub fn record(&mut self, ended_at: f64, elapsed: f64) -> Option<i64> {
@@ -64,15 +76,11 @@ impl WorkHistory {
                 break;
             }
             last_slot = Some(slot);
-            if !self.removed.contains(&slot) {
+            if slot >= 0 && !self.removed.contains(&slot) {
                 let entry = self.slots.entry(slot).or_default();
                 *entry = (*entry + secs).min(SLOT_SECONDS as f64);
             }
             cursor = until;
-        }
-        let now = ended_at as i64;
-        if now < self.last_pruned || now - self.last_pruned >= 60 {
-            self.prune(now);
         }
         last_slot
     }
@@ -94,24 +102,19 @@ impl WorkHistory {
             && !self.removed.contains(&start)
     }
 
+    /// Explicit local-only clear for one visible 15-minute slot.
+    /// Does not prune other slots and does not propagate as a cloud deletion.
     pub fn clear(&mut self, start: i64, now: i64) -> Result<(), String> {
         if start.rem_euclid(SLOT_SECONDS) != 0
-            || start < now - RETAIN_SECONDS
-            || start > now + SLOT_SECONDS
+            || start < 0
+            || start < now.saturating_sub(DISPLAY_WINDOW_SECONDS)
+            || start > now.saturating_add(SLOT_SECONDS)
         {
             return Err("errorHistorySlot".into());
         }
         self.slots.remove(&start);
         self.removed.insert(start);
-        self.prune(now);
         Ok(())
-    }
-
-    fn prune(&mut self, now: i64) {
-        self.last_pruned = now;
-        let oldest = now - RETAIN_SECONDS;
-        self.slots.retain(|slot, _| *slot >= oldest);
-        self.removed.retain(|slot| *slot >= oldest);
     }
 }
 
@@ -138,6 +141,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
         reloaded.record(1001.0, 1.0);
         assert!(reloaded.visible(1001).is_empty());
+        assert!(reloaded.all_cells(1001).is_empty());
     }
 
     #[test]
@@ -149,18 +153,33 @@ mod tests {
     }
 
     #[test]
-    fn a_full_thirty_days_of_recorded_activity_remains_visible() {
+    fn display_window_is_separated_from_long_term_local_retention() {
         let mut h = WorkHistory::default();
         h.record(1_000_000.0, 1.0);
         assert!(h.contains_slot(999_900));
+
+        // After 30 days, the small 8-day display window hides the old slot,
+        // while local storage and full sync export retain it intact.
         let after_thirty_days = 1_000_000 + 30 * 24 * 60 * 60;
+        assert!(h.visible(after_thirty_days).is_empty());
         assert!(h
-            .visible(after_thirty_days)
+            .all_cells(after_thirty_days)
             .iter()
             .any(|cell| cell.start == 999_900));
         assert_eq!(h.recent_slot(after_thirty_days), None);
-        h.record((1_000_000 + 33 * 24 * 60 * 60) as f64, 1.0);
-        assert!(!h.contains_slot(999_900));
+
+        // Normal recording 33 and 180 days later must NEVER auto-delete older slots.
+        let after_33_days = 1_000_000 + 33 * 24 * 60 * 60;
+        h.record(after_33_days as f64, 1.0);
+        assert!(h.contains_slot(999_900));
+
+        let after_180_days = 1_000_000 + 180 * 24 * 60 * 60;
+        h.record(after_180_days as f64, 2.0);
+        assert!(h.contains_slot(999_900));
+        let exported = h.all_cells(after_180_days);
+        assert_eq!(exported.len(), 3);
+        assert_eq!(exported[0].start, 999_900);
+        assert_eq!(h.visible(after_180_days).len(), 1);
     }
 
     #[test]
@@ -174,13 +193,39 @@ mod tests {
     }
 
     #[test]
-    fn caps_at_15_minutes_and_expires_old_entries() {
+    fn caps_at_15_minutes_and_retains_old_entries_without_pruning() {
         let mut h = WorkHistory::default();
         for second in 1..=1000 {
             h.record(second as f64, 1.);
         }
         assert_eq!(h.slots.get(&0), Some(&900.));
-        h.record((RETAIN_SECONDS + 2000) as f64, 1.);
-        assert!(!h.slots.contains_key(&0));
+        let later = 45 * 24 * 60 * 60 + 2000;
+        h.record(later as f64, 1.);
+        assert_eq!(h.slots.get(&0), Some(&900.));
+        assert_eq!(
+            h.all_cells(later).first().map(|c| (c.start, c.seconds)),
+            Some((0, 900.0))
+        );
+        assert!(!h.visible(later).iter().any(|c| c.start == 0));
+    }
+
+    #[test]
+    fn legacy_state_json_stays_compatible_and_explicit_clear_only_removes_target_slot() {
+        let legacy_json = r#"{"slots":{"999900":420.5,"1700000100":300.0,"1700001000":600.0},"removed":[999000]}"#;
+        let mut h: WorkHistory = serde_json::from_str(legacy_json).unwrap();
+        let now = 1_700_001_200;
+        assert!(h.contains_slot(999_900));
+        assert!(h.contains_slot(1_700_000_100));
+        assert!(h.contains_slot(1_700_001_000));
+
+        // Explicit local clear removes only the selected recent slot and preserves old and sibling slots.
+        h.clear(1_700_001_000, now).unwrap();
+        assert!(!h.contains_slot(1_700_001_000));
+        assert!(h.contains_slot(999_900));
+        assert!(h.contains_slot(1_700_000_100));
+        let exported = h.all_cells(now);
+        assert_eq!(exported.len(), 2);
+        assert_eq!(exported[0].start, 999_900);
+        assert_eq!(exported[1].start, 1_700_000_100);
     }
 }

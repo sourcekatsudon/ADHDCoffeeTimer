@@ -22,4 +22,19 @@ describe('complete CSV history', () => {
   it('exports a valid header even when there is no recorded history', () => {
     expect([...historyCsvRows([], now)]).toEqual(['\uFEFFslot_start_utc,merged_seconds\r\n']);
   });
+  it('keeps the maximum value for duplicate legacy slots within one PC without shrinking', () => {
+    const rows = [...historyCsvRows([
+      pc('a', 'PC A', [
+        { start: recent, seconds: 600 },
+        { start: recent, seconds: 120 },
+        { start: recent, seconds: 0 },
+      ]),
+      pc('b', 'PC B', [
+        { start: recent, seconds: 400 },
+        { start: recent, seconds: 500 },
+      ]),
+    ], now)];
+    expect(rows[1]).toBe(new Date(recent * 1000).toISOString() + ',900,600,500\r\n');
+    expect(rows).toHaveLength(2);
+  });
 });

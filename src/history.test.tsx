@@ -31,7 +31,13 @@ describe('focus history presentation', () => {
     expect((markup.match(/history-popup-row"/g) ?? []).length).toBe(7);
     expect((markup.match(/class="history-popup-cell(?:"| )/g) ?? []).length).toBe(672);
     expect(markup).toContain('作業の履歴（7日間）');
+    expect(markup).toContain('クラウド履歴は残ります');
     expect((markup.match(/just-completed/g) ?? []).length).toBe(1);
     expect(markup).toContain('data-level="4"');
+
+    const enMarkup = renderToStaticMarkup(
+      <HistoryView state={{ ...state, settings: { ...state.settings, language: 'en' } }} />,
+    );
+    expect(enMarkup).toContain('clear locally (cloud history stays)');
   });
 });
