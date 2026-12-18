@@ -202,7 +202,10 @@ mod tests {
         let later = 45 * 24 * 60 * 60 + 2000;
         h.record(later as f64, 1.);
         assert_eq!(h.slots.get(&0), Some(&900.));
-        assert_eq!(h.all_cells(later).first().map(|c| (c.start, c.seconds)), Some((0, 900.0)));
+        assert_eq!(
+            h.all_cells(later).first().map(|c| (c.start, c.seconds)),
+            Some((0, 900.0))
+        );
         assert!(!h.visible(later).iter().any(|c| c.start == 0));
     }
 

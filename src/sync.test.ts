@@ -126,8 +126,8 @@ describe('desktop chunked sync and legacy server compatibility', () => {
       chunkSize: 2,
     })).rejects.toThrow('Temporary outage');
 
-    // First request was full recent window (`history`), second was first older chunk (`historyChunk`).
-    expect(payloads[0]).toMatchObject({ history: recent, historyWindowDays: 32 });
+    expect(payloads[0]).toMatchObject({ historyChunk: recent });
+    expect(payloads[0]).not.toHaveProperty('history');
     expect(payloads[1]).toMatchObject({ historyChunk: older.slice(0, 2) });
     expect(payloads[1]).not.toHaveProperty('history');
     // Local history is never deleted, and LAST_KEY was not written so retry is allowed immediately.
@@ -146,7 +146,7 @@ describe('desktop chunked sync and legacy server compatibility', () => {
     });
     expect(ok).toBe(true);
     const retryPayloads = payloads.slice(retryStart);
-    expect(retryPayloads[0]).toMatchObject({ history: recent });
+    expect(retryPayloads[0]).toMatchObject({ historyChunk: recent });
     expect(retryPayloads[1]).toMatchObject({ historyChunk: older.slice(2, 4) });
     expect(retryPayloads[2]).toMatchObject({ historyChunk: older.slice(4, 5) });
     expect(uploaded.size).toBe(7);
@@ -162,7 +162,7 @@ describe('desktop chunked sync and legacy server compatibility', () => {
       chunkSize: 2,
     });
     expect(payloads.slice(nextStart)).toHaveLength(1);
-    expect(payloads[nextStart]).toMatchObject({ history: recent });
+    expect(payloads[nextStart]).toMatchObject({ historyChunk: recent });
   });
 
   it('never lets a legacy server mistake sparse chunks for snapshots and preserves older records until upgrade', async () => {
@@ -171,24 +171,24 @@ describe('desktop chunked sync and legacy server compatibility', () => {
     const older = [{ start: slotAt(60), seconds: 800 }, { start: slotAt(40), seconds: 600 }];
     const localHistory = [...older, ...recent];
 
-    const legacy = simulateLegacyServer([{ start: slotAt(100), seconds: 900 }], NOW_SEC);
-    const synced = await syncNow(initial, false, {
+    const serverExisting = [
+      { start: slotAt(100), seconds: 900 },
+      { start: slotAt(10), seconds: 850 },
+      { start: slotAt(3), seconds: 600 },
+    ];
+    const legacy = simulateLegacyServer(serverExisting, NOW_SEC);
+    await expect(syncNow(initial, false, {
       isNative: true,
       storage,
       nowMs: () => NOW_MS,
       fetchImpl: legacy.fetchImpl,
       loadHistory: async () => localHistory,
       chunkSize: 1,
-    });
-    expect(synced).toBe(true);
-    // Only ONE request was sent (the complete 32-day recent window), NO sparse chunks!
+    })).rejects.toThrow('Invalid history array.');
     expect(legacy.requests).toHaveLength(1);
-    expect(legacy.requests[0]).toMatchObject({ history: recent, historyWindowDays: 32 });
-    expect(legacy.getStored()).toEqual([
-      { start: slotAt(100), seconds: 900 },
-      { start: slotAt(10), seconds: 700 },
-      { start: slotAt(2), seconds: 500 },
-    ]);
+    expect(legacy.requests[0]).not.toHaveProperty('history');
+    expect(legacy.getStored()).toEqual(serverExisting);
+    expect(storage.getItem('adhd-coffee-sync-last-v1')).toBeNull();
     // Older backlog watermark was NOT advanced, so upgrading the server recovers all older cells.
     expect(storage.getItem('adhd-coffee-sync-older-through-v1')).toBeNull();
 
@@ -235,6 +235,19 @@ describe('desktop chunked sync and legacy server compatibility', () => {
     expect(legacy.requests[0]).not.toHaveProperty('history');
     expect(legacy.getStored()).toEqual(serverExisting);
     expect(storage.getItem('adhd-coffee-sync-older-through-v1')).toBeNull();
+  });
+
+  it('keeps the upload pending when a 200 response does not acknowledge the merge', async () => {
+    const storage = linkedStorage();
+    await expect(syncNow(initial, false, {
+      isNative: true,
+      storage,
+      nowMs: () => NOW_MS,
+      loadHistory: async () => [{ start: slotAt(60), seconds: 300 }],
+      fetchImpl: async () => new Response('{}', { status: 200 }),
+    })).rejects.toThrow('did not confirm');
+    expect(storage.getItem('adhd-coffee-sync-older-through-v1')).toBeNull();
+    expect(storage.getItem('adhd-coffee-sync-last-v1')).toBeNull();
   });
 
   it('skips automatic empty uploads when local history is empty', async () => {

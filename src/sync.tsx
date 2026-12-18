@@ -87,8 +87,7 @@ export function partitionSyncHistory(
   syncedOlderThrough: number,
   includeAllOlder: boolean,
 ): { recent: HistoryCell[]; older: HistoryCell[] } {
-  // Leave a 15-minute clock-skew margin inside the 32-day boundary for legacy servers.
-  const recentCutoff = nowSec - (RECENT_SYNC_WINDOW_DAYS * 86400 - 900);
+  const recentCutoff = nowSec - RECENT_SYNC_WINDOW_DAYS * 86400;
   const bySlot = new Map<number, number>();
   for (const row of cells) {
     if (!Number.isSafeInteger(row.start) || row.start < 0 || row.start % 900 !== 0 ||
@@ -145,70 +144,36 @@ export async function syncNow(
     const { recent, older } = partitionSyncHistory(allCells, nowSec, syncedOlderThrough, force);
     const deviceName = storage.getItem(DEVICE_KEY + '-name') || 'Windows PC';
 
-    const postSync = async (body: Record<string, unknown>) => {
+    // A legacy server rejects this payload before changing any records. Even a
+    // full local file can be missing slots that exist only on the server.
+    const postCells = async (historyChunk: HistoryCell[]) => {
       const response = await fetchImpl(CLOUD_BASE + '/api/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + connection.token },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ deviceId: connection.deviceId, deviceName, historyChunk }),
       });
       if (!response.ok) throw await asError(response);
       const json = await response.json().catch(() => null) as {
+        ok?: boolean;
         mergeMode?: string;
         supportsHistoryChunks?: boolean;
       } | null;
-      return {
-        supportsChunks: json?.mergeMode === 'union-max' && json?.supportsHistoryChunks === true,
-      };
-    };
-
-    const uploadOlderChunks = async (cells: HistoryCell[]) => {
-      let progressed = syncedOlderThrough;
-      for (const chunk of chunkCells(cells, chunkSize)) {
-        await postSync({
-          deviceId: connection.deviceId,
-          deviceName,
-          historyChunk: chunk,
-        });
-        const tail = chunk[chunk.length - 1].start;
-        if (tail > progressed) {
-          progressed = tail;
-          writeSyncedOlderThrough(storage, connection.deviceId, progressed);
-        }
+      if (json?.ok !== true || json.mergeMode !== 'union-max' || json.supportsHistoryChunks !== true) {
+        throw new Error('The server did not confirm that focus history was saved.');
       }
     };
 
-    if (recent.length > 0) {
-      // Send the entire 32-day recent window in one non-sparse request so legacy
-      // servers never mistake a partial upload for a complete snapshot.
-      const { supportsChunks } = await postSync({
-        deviceId: connection.deviceId,
-        deviceName,
-        history: recent,
-        historyWindowDays: RECENT_SYNC_WINDOW_DAYS,
-      });
-      // Only upload older offline chunks when the server confirms union-max chunk support.
-      // Against legacy servers, older local records remain preserved until upgraded.
-      if (older.length > 0 && supportsChunks) {
-        await uploadOlderChunks(older);
+    if (!recent.length && !older.length && !force) return false;
+    if (recent.length || !older.length) await postCells(recent);
+    let progressed = syncedOlderThrough;
+    for (const chunk of chunkCells(older, chunkSize)) {
+      await postCells(chunk);
+      const tail = chunk[chunk.length - 1].start;
+      if (tail > progressed) {
+        progressed = tail;
+        writeSyncedOlderThrough(storage, connection.deviceId, progressed);
       }
-      storage.setItem(LAST_KEY, String(nowMs()));
-      return true;
     }
-
-    if (older.length > 0) {
-      // Use historyChunk (no `history` field) so legacy servers reject safely with 400
-      // rather than treating an empty or sparse payload as a snapshot wipe.
-      await uploadOlderChunks(older);
-      storage.setItem(LAST_KEY, String(nowMs()));
-      return true;
-    }
-
-    if (!force) return false;
-    await postSync({
-      deviceId: connection.deviceId,
-      deviceName,
-      historyChunk: [],
-    });
     storage.setItem(LAST_KEY, String(nowMs()));
     return true;
   } finally { sending = false; }
