@@ -1,5 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { deviceHeaders, devicePath, readDocument, storeReady, tokenPath, saveDeviceSnapshot, type Cell, type DeviceToken } from '../../../lib/store';
+import {
+  deviceHeaders,
+  devicePath,
+  parseSyncPayload,
+  readDocument,
+  saveDeviceSnapshot,
+  storeReady,
+  tokenPath,
+  type DeviceToken,
+} from '../../../lib/store';
 
 export const runtime = 'nodejs';
 export function OPTIONS() { return new NextResponse(null, { status: 204, headers: deviceHeaders }); }
@@ -13,31 +22,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Device token expired. Pair this PC again.' }, { status: 401, headers: deviceHeaders });
     }
     const data = await req.json().catch(() => null);
-    const cells: unknown = data?.history;
-    const name = typeof data?.deviceName === 'string' ? data.deviceName.slice(0, 32).replace(/[<>\\]/g, '') : 'PC';
-    if (!Array.isArray(cells) || cells.length > 3500) {
-      return NextResponse.json({ error: 'Invalid history array.' }, { status: 400, headers: deviceHeaders });
-    }
     const now = Math.floor(Date.now() / 1000);
-    const validated: Cell[] = [];
-    for (const row of cells) {
-      const start = row?.start;
-      const seconds = row?.seconds;
-      if (!Number.isInteger(start) || start % 900 !== 0 || start < now - 32 * 86400 || start > now + 900 ||
-          typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds > 900) {
-        return NextResponse.json({ error: 'Invalid 15-minute activity cell.' }, { status: 400, headers: deviceHeaders });
-      }
-      validated.push({ start, seconds });
+    const parsed = parseSyncPayload(data, now);
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: 400, headers: deviceHeaders });
     }
-    // Each PC owns only its own snapshot. Sending a new snapshot also propagates
-    // deleted cells, without clobbering activity from a different PC.
+    // Each PC writes only within its own authenticated user/device document.
+    // Merges are strictly additive (union of valid slots, max seconds per slot):
+    // missing slots, empty arrays, local clears, or lower values never erase or
+    // shrink previously recorded cloud history.
     const path = devicePath(key.userKey, key.deviceId);
-    // Legacy clients store around 8 days. Preserve older-than-coverage
-    // slots so a short client snapshot won't erase month-long history.
-    // Missing slots inside its coverage remain user-initiated deletions.
-    const coverageDays = data?.historyWindowDays === 32 ? 32 : 8;
-    const updatedAt = await saveDeviceSnapshot(path, key.deviceId, name, validated, now, coverageDays);
-    return NextResponse.json({ ok: true, updatedAt }, { headers: deviceHeaders });
+    const updatedAt = await saveDeviceSnapshot(path, key.deviceId, parsed.deviceName, parsed.cells, now);
+    return NextResponse.json(
+      { ok: true, updatedAt, mergeMode: 'union-max', supportsHistoryChunks: true },
+      { headers: deviceHeaders },
+    );
   } catch {
     return NextResponse.json({ error: 'Sync failed. The next attempt will retry.' }, { status: 503, headers: deviceHeaders });
   }

@@ -161,15 +161,55 @@ export const deviceHeaders = {
   'Access-Control-Max-Age': '86400',
 };
 
+function isValidCell(cell: unknown): cell is Cell {
+  if (!cell || typeof cell !== 'object') return false;
+  const { start, seconds } = cell as Partial<Cell>;
+  return typeof start === 'number' && Number.isSafeInteger(start) && start >= 0 && start % 900 === 0 &&
+    typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0 && seconds <= 900;
+}
+
+export type ParsedSyncPayload =
+  | { ok: true; deviceName: string; cells: Cell[]; isChunk: boolean }
+  | { ok: false; error: string };
+
+/** Validate incoming /api/sync payload for both legacy full-window requests (`history`)
+ * and chunked backfill requests (`historyChunk`). Extra fields (such as local clear/delete
+ * markers) are ignored and never interpreted as cloud deletion requests. */
+export function parseSyncPayload(data: unknown, now: number): ParsedSyncPayload {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, error: 'Invalid history array.' };
+  }
+  const body = data as Record<string, unknown>;
+  const hasHistory = body.history !== undefined;
+  const hasChunk = body.historyChunk !== undefined;
+  if (hasHistory === hasChunk) {
+    return { ok: false, error: 'Invalid history array.' };
+  }
+  const cells = hasChunk ? body.historyChunk : body.history;
+  if (!Array.isArray(cells) || cells.length > 3500) {
+    return { ok: false, error: 'Invalid history array.' };
+  }
+  const deviceName = typeof body.deviceName === 'string'
+    ? body.deviceName.slice(0, 32).replace(/[<>\\]/g, '')
+    : 'PC';
+  const validated: Cell[] = [];
+  for (const row of cells) {
+    if (!isValidCell(row) || row.start > now + 900) {
+      return { ok: false, error: 'Invalid 15-minute activity cell.' };
+    }
+    validated.push({ start: row.start, seconds: row.seconds });
+  }
+  return { ok: true, deviceName, cells: validated, isChunk: hasChunk };
+}
+
 export function mergeHistories(devices: DeviceHistory[], oldest = -Infinity, now = Date.now() / 1000) {
   const bySlot = new Map<number, number>();
   for (const device of devices) {
     const slots = new Map<number, number>();
     for (const cell of device.cells) {
-      if (!Number.isSafeInteger(cell.start) || cell.start % 900 !== 0 ||
-          !Number.isFinite(cell.seconds) || cell.seconds < 0 || cell.seconds > 900 ||
-          cell.start < 0 || cell.start < oldest || cell.start > now + 900) continue;
-      slots.set(cell.start, cell.seconds);
+      if (!isValidCell(cell) || cell.start < oldest || cell.start > now + 900) continue;
+      const existing = slots.get(cell.start);
+      slots.set(cell.start, existing === undefined ? cell.seconds : Math.max(existing, cell.seconds));
     }
     for (const [start, seconds] of slots) {
       bySlot.set(start, Math.min(900, (bySlot.get(start) ?? 0) + seconds));
@@ -178,23 +218,25 @@ export function mergeHistories(devices: DeviceHistory[], oldest = -Infinity, now
   return Array.from(bySlot, ([start, seconds]) => ({ start, seconds })).sort((a, b) => a.start - b.start);
 }
 
-/** A rolling PC snapshot may correct its own covered cells, but it never expires
- * older cloud history. Deduplicate by slot; an incoming cell supersedes an old one. */
+/** Monotonic union-max merge for a single device: keep the union of all valid saved
+ * and incoming 15-minute slots and retain the maximum seconds per slot. Missing slots,
+ * empty arrays, zero/lower values, duplicate ordering, and 8/32-day windows never
+ * delete or shrink previously measured activity. */
 export function mergeDeviceSnapshot(
   previous: DeviceHistory | null,
   incoming: Cell[],
-  now: number,
-  coverageDays: number,
+  _now?: number,
+  _coverageDays?: number,
 ): Cell[] {
-  const coverageStart = now - coverageDays * 86400;
-  const slots = new Map<number, Cell>();
-  for (const cell of previous?.cells ?? []) {
-    if (Number.isSafeInteger(cell.start) && cell.start >= 0 && cell.start % 900 === 0 &&
-        Number.isFinite(cell.seconds) && cell.seconds >= 0 && cell.seconds <= 900 &&
-        cell.start < coverageStart) slots.set(cell.start, cell);
-  }
-  for (const cell of incoming) slots.set(cell.start, cell);
-  return Array.from(slots.values()).sort((a, b) => a.start - b.start);
+  const slots = new Map<number, number>();
+  const record = (cell: Cell) => {
+    if (!isValidCell(cell)) return;
+    const existing = slots.get(cell.start);
+    slots.set(cell.start, existing === undefined ? cell.seconds : Math.max(existing, cell.seconds));
+  };
+  for (const cell of previous?.cells ?? []) record(cell);
+  for (const cell of incoming) record(cell);
+  return Array.from(slots, ([start, seconds]) => ({ start, seconds })).sort((a, b) => a.start - b.start);
 }
 
 /** Paginate all matching device documents; never silently omit an account's PCs.
@@ -216,29 +258,55 @@ export async function listAllDocuments<T>(prefix: string): Promise<{ key: string
   }
 }
 
-/** Optimistic compare-and-swap prevents concurrent syncs from losing archived
+export type SnapshotStoreOps = {
+  read: (path: string) => Promise<DeviceHistory | null>;
+  insert: (path: string, payload: DeviceHistory) => Promise<{ conflict: boolean }>;
+  update: (path: string, expectedUpdatedAt: number, payload: DeviceHistory) => Promise<{ updated: boolean }>;
+  nowMs?: () => number;
+};
+
+const supabaseSnapshotOps: SnapshotStoreOps = {
+  read: (path) => readDocument<DeviceHistory>(path),
+  async insert(path, payload) {
+    const { error } = await db().from(TABLE).insert({ key: path, payload });
+    if (!error) return { conflict: false };
+    if (error.code === '23505') return { conflict: true };
+    throw new Error('Supabase history insert failed');
+  },
+  async update(path, expectedUpdatedAt, payload) {
+    const { data, error } = await db().from(TABLE).update({ payload }).eq('key', path)
+      .eq('payload->>updatedAt', String(expectedUpdatedAt)).select('key');
+    if (error) throw new Error('Supabase history update failed');
+    return { updated: data?.length === 1 };
+  },
+};
+
+/** Optimistic compare-and-swap prevents concurrent syncs from losing or shrinking
  * cells. Existing JSONB format stays compatible; no schema migration required. */
 export async function saveDeviceSnapshot(
-  path: string, deviceId: string, deviceName: string, incoming: Cell[], now: number,
-  coverageDays: number,
+  path: string,
+  deviceId: string,
+  deviceName: string,
+  incoming: Cell[],
+  now?: number,
+  coverageDays?: number,
+  ops: SnapshotStoreOps = supabaseSnapshotOps,
 ): Promise<number> {
+  const clock = ops.nowMs ?? Date.now;
   for (let attempt = 0; attempt < 5; attempt++) {
-    const previous = await readDocument<DeviceHistory>(path);
-    const updatedAt = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
+    const previous = await ops.read(path);
+    const updatedAt = Math.max(clock(), (previous?.updatedAt ?? 0) + 1);
     const payload: DeviceHistory = {
       version: 1, deviceId, deviceName, updatedAt,
       cells: mergeDeviceSnapshot(previous, incoming, now, coverageDays),
     };
     if (!previous) {
-      const { error } = await db().from(TABLE).insert({ key: path, payload });
-      if (!error) return updatedAt;
-      if (error.code === '23505') continue;
-      throw new Error('Supabase history insert failed');
+      const { conflict } = await ops.insert(path, payload);
+      if (!conflict) return updatedAt;
+      continue;
     }
-    const { data, error } = await db().from(TABLE).update({ payload }).eq('key', path)
-      .eq('payload->>updatedAt', String(previous.updatedAt)).select('key');
-    if (error) throw new Error('Supabase history update failed');
-    if (data?.length === 1) return updatedAt;
+    const { updated } = await ops.update(path, previous.updatedAt, payload);
+    if (updated) return updatedAt;
   }
   throw new Error('Concurrent device sync; retry on next sync');
 }

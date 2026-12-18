@@ -41,4 +41,30 @@ describe('account aggregation', () => {
     expect(aggregateActivity([device], 1, { now }).seconds).toBe(500);
     expect(() => aggregateActivity([device], 8, { now })).toThrow('days must be 1..7');
   });
+
+  it('deduplicates legacy duplicate slots within a device by max without shrinking or double-counting', () => {
+    const pc1: DeviceHistory = {
+      version: 1,
+      deviceId: ids[0],
+      deviceName: 'PC 1',
+      updatedAt: now,
+      cells: [
+        { start: slot, seconds: 600 },
+        { start: slot, seconds: 200 },
+        { start: slot, seconds: 0 },
+      ],
+    };
+    const pc2 = make(ids[1], 500);
+    const single = aggregateActivity([pc1], 1, { now, includeCells: true });
+    expect(single.seconds).toBe(600);
+    expect(single.sumDeviceSeconds).toBe(600);
+    expect(single.devices[0].seconds).toBe(600);
+    expect(single.devices[0].cells).toEqual([{ start: slot, seconds: 600 }]);
+    expect(single.cells).toEqual([{ start: slot, seconds: 600 }]);
+
+    const both = aggregateActivity([pc1, pc2], 1, { now, includeCells: true });
+    expect(both.devices.map(d => d.seconds)).toEqual([600, 500]);
+    expect(both.sumDeviceSeconds).toBe(1100);
+    expect(both.seconds).toBe(900);
+  });
 });

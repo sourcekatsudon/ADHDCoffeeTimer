@@ -43,15 +43,19 @@ export function aggregateActivity(
     : devices;
   const merged = new Map<number, number>();
   const resultDevices = selected.map(device => {
-    const cells: Cell[] = [];
+    const bySlot = new Map<number, number>();
     for (const cell of device.cells) {
-      if (!Number.isInteger(cell.start) || cell.start % 900 !== 0 ||
+      if (!Number.isSafeInteger(cell.start) || cell.start < 0 || cell.start % 900 !== 0 ||
           !Number.isFinite(cell.seconds) || cell.seconds < 0 || cell.seconds > 900 ||
           cell.start < first || cell.start > last) continue;
-      cells.push({ start: cell.start, seconds: cell.seconds });
+      const existing = bySlot.get(cell.start);
+      bySlot.set(cell.start, existing === undefined ? cell.seconds : Math.max(existing, cell.seconds));
+    }
+    const cells = Array.from(bySlot, ([start, seconds]) => ({ start, seconds }))
+      .sort((a, b) => a.start - b.start);
+    for (const cell of cells) {
       merged.set(cell.start, Math.min(900, (merged.get(cell.start) ?? 0) + cell.seconds));
     }
-    cells.sort((a, b) => a.start - b.start);
     return {
       id: device.deviceId, name: device.deviceName,
       updatedAt: device.updatedAt,

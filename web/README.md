@@ -88,7 +88,7 @@ above pairing and read/write checks verify actual database permissions.
 
 One row in `focus_documents` is keyed by an opaque path; the value is JSONB.
 - `focus/v1/users/<hashed-google-sub>/devices/<device-id>.json`:
-  retained device history; each upload corrects its reported rolling window.
+  retained device history; each upload merges additively (union of valid slots, max seconds per slot).
 - `focus/v1/pair/<sha256-of-code>.json`: short-lived single-use pairing.
 - `focus/v1/token/<sha256-of-device-token>.json`: per-PC write token.
 - `focus/v1/users/<hashed-google-sub>/developer-tokens/<id>.json`:
@@ -101,10 +101,9 @@ talk directly to Supabase. User identity is derived from the Google subject,
 never from a user-supplied email, device ID, or query parameter.
 
 The server uses indexed Supabase queries for per-account device/token lists
-instead of fetching and listing many Blob objects. Each sync merges its covered window while preserving older cloud records. The PostgreSQL function consumes a pairing code and issues
+instead of fetching and listing many Blob objects. Each sync merges additively (union of valid slots, retaining the maximum seconds per slot) so missing slots, empty uploads, lower/zero re-sends, or out-of-order syncs never delete or shrink saved cloud history. The PostgreSQL function consumes a pairing code and issues
 the device token in one transaction, preventing concurrent code reuse.
-Disconnected PCs stop uploading, but previously uploaded entries remain
-until overwritten/removed; adding account-level deletion is future work.
+Disconnected PCs stop uploading, and local cell clears only affect that PC's display rather than deleting previously synced cloud records; adding account-level deletion is future work.
 
 Each PC keeps local history even if offline. History is uploaded only after
 the device has been explicitly paired and Focus History is enabled.
@@ -144,7 +143,7 @@ preserve its contents and migrate before deleting it.
 
 ## 集中履歴と全件CSV
 
-Webダッシュボードでは7・30・90・180日を表示できます。PCの同期プロトコルは従来の8/32日ウィンドウを維持しますが、クラウドでは受信済み履歴を期間制限なしに保存します。送信範囲内でユーザーが消したセルは従来通り削除され、範囲外の過去セルは保存されます。既に失われた記録、PCのローカル保存期間を超えて未同期の記録は復元できません。
+Webダッシュボードでは7・30・90・180日を表示できます。クラウド同期は同一PC・同一15分枠ごとに既保存と受信の全有効枠の和集合をとり、各枠の最大秒数を保持します。欠落・空送信・低い値やゼロの再送・順不同・ローカルでのセル消去ではクラウド側の履歴を消したり縮めたりしません。PC側も実測履歴を日数で自動削除せず、長期オフライン分の履歴は再接続時に小分けで同期します（既に失われた記録は復元できません）。
 
 「全履歴CSV」は表示期間に関係なく全端末の保存済みセルをUTC時系列順に出力します。UTF-8 BOM付き、slot_start_utc、merged_seconds（最大900秒）、各PCの秒数。空欄は端末の記録なしです。1行は15分枠です。本人のログインが必要です。
 

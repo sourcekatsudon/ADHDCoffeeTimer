@@ -21,7 +21,8 @@ export function* historyCsvRows(devices: DeviceHistory[], now = Date.now() / 100
           cell.seconds < 0 || cell.seconds > 900) continue;
       let row = slots.get(cell.start);
       if (!row) { row = new Map(); slots.set(cell.start, row); }
-      row.set(index, cell.seconds);
+      const existing = row.get(index);
+      row.set(index, existing === undefined ? cell.seconds : Math.max(existing, cell.seconds));
     }
   });
   for (const start of Array.from(slots.keys()).sort((a, b) => a - b)) {

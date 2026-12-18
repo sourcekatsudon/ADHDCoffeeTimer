@@ -86,4 +86,17 @@ mod tests {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("backup"));
     }
+
+    #[test]
+    fn legacy_saved_state_json_deserializes_with_full_history() {
+        let legacy = r#"{
+            "settings": {"minutes": 25, "defaultMinutes": 25},
+            "checkpoint": {"remaining": 1500.0, "manual_paused": false, "completed": 1},
+            "history": {"slots": {"999900": 600.0}, "removed": [999000]}
+        }"#;
+        let saved: Saved = serde_json::from_str(legacy).unwrap();
+        saved.settings.validate().unwrap();
+        assert!(saved.history.contains_slot(999_900));
+        assert!(!saved.history.contains_slot(999_000));
+    }
 }

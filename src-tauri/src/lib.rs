@@ -304,6 +304,14 @@ fn interrupt_focus_break(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
+fn get_sync_history(rt: State<Runtime>) -> Vec<history::HistoryCell> {
+    if !rt.engine.lock().unwrap().settings.history_enabled {
+        return Vec::new();
+    }
+    rt.history.lock().unwrap().all_cells(wall_seconds())
+}
+
+#[tauri::command]
 fn clear_history_slot(app: tauri::AppHandle, start: i64) -> Result<(), String> {
     let rt = app.state::<Runtime>();
     if !rt.engine.lock().unwrap().settings.history_enabled {
@@ -1309,6 +1317,7 @@ pub fn run() {
             get_drag_origin,
             move_timer,
             set_theme,
+            get_sync_history,
             clear_history_slot,
             get_focus_break,
             focus_break_ready,

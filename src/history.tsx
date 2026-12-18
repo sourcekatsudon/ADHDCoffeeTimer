@@ -81,7 +81,9 @@ export function HistoryView({ state }: { state: Snapshot }) {
     ? '今日 ' + Math.floor(totalToday / 60) + '時間' + totalToday % 60 + '分'
     : 'Today ' + Math.floor(totalToday / 60) + 'h ' + totalToday % 60 + 'm';
   const selectedDate = selected ? new Date(selected.start * 1000) : null;
-  const clearedLabel = lang === 'ja' ? '光るセルをクリックすると記録を消去' : 'Click a lit cell to clear';
+  const clearedLabel = lang === 'ja'
+    ? '光るセルをクリックするとこのPCから消去（クラウド履歴は残ります）'
+    : 'Click a lit cell to clear locally (cloud history stays)';
   return (
     <main
       className="history-popup glass"
