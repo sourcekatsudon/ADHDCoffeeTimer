@@ -264,3 +264,63 @@ describe('desktop chunked sync and legacy server compatibility', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
+
+describe('sync ownership across async boundaries', () => {
+  const ack = () => Response.json({ ok: true, mergeMode: 'union-max', supportsHistoryChunks: true });
+  const state = { ...initial, settings: { ...initial.settings, historyEnabled: true } };
+  const rows = [slotAt(1), slotAt(50), slotAt(45)].map(start => ({ start, seconds: 30 }));
+  const key = 'adhd-coffee-sync-v1';
+  const last = 'adhd-coffee-sync-last-v1';
+  const older = 'adhd-coffee-sync-older-through-v1';
+
+  it.each(['load', 'first post', 'old chunk', 'replace', 'expiry', 'last ack'])(
+    'stops at %s and preserves the next link',
+    async stage => {
+      const storage = linkedStorage();
+      let now = NOW_MS;
+      const stop = () => {
+        if (stage === 'expiry') now += DAY * 1000;
+        else if (stage === 'replace') {
+          const link = JSON.parse(storage.getItem(key)!);
+          storage.setItem(key, JSON.stringify({ ...link, token: 'b'.repeat(64) }));
+          storage.setItem(last, '123');
+          storage.setItem(older, 'new-link-progress');
+        } else {
+          storage.removeItem(key);
+          storage.removeItem(last);
+          storage.removeItem(older);
+        }
+      };
+      let posts = 0;
+      const interruptedAt = stage === 'load' ? 0 : stage === 'old chunk' ? 2 : stage === 'last ack' ? 3 : 1;
+      const deps = {
+        storage, isNative: true, nowMs: () => now, chunkSize: 1,
+        loadHistory: async () => {
+          if (!interruptedAt) stop();
+          return rows;
+        },
+        fetchImpl: async () => {
+          if (++posts === interruptedAt) stop();
+          return ack();
+        },
+      };
+      expect(await syncNow(state, true, deps)).toBe(false);
+      expect(posts).toBe(interruptedAt);
+      expect(storage.getItem(last)).toBe(stage === 'replace' ? '123' : null);
+      expect(storage.getItem(older)).toBe(stage === 'replace' ? 'new-link-progress' : null);
+      storage.setItem(key, linkedStorage('fresh').getItem(key)!);
+      const subsequent = vi.fn(async () => ack());
+      expect(await syncNow(state, true, { ...deps, nowMs: () => NOW_MS,
+        loadHistory: async () => rows, fetchImpl: subsequent })).toBe(true);
+      expect(subsequent).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('does not start a sync at the expiration boundary', async () => {
+    const storage = linkedStorage();
+    const loadHistory = vi.fn(async () => rows);
+    expect(await syncNow(state, true, { storage, isNative: true, nowMs: () => NOW_MS + DAY * 1000,
+      loadHistory, fetchImpl: async () => ack() })).toBe(false);
+    expect(loadHistory).not.toHaveBeenCalled();
+  });
+});

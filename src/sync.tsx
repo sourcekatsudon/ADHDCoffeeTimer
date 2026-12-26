@@ -133,12 +133,20 @@ export async function syncNow(
   const chunkSize = deps.chunkSize ?? SYNC_CHUNK_SIZE;
   if (!isNative || !state.settings.historyEnabled) return false;
   const connection = stored(storage);
-  if (!connection || nowMs() > connection.expiresAt) return false;
+  if (!connection || !(nowMs() < connection.expiresAt)) return false;
   if (sending) return false;
   if (!force && nowMs() - lastSyncAt(storage) < MIN_INTERVAL_MS) return false;
+  // A second window can disconnect or replace this link while we await I/O.
+  // The device ID survives pairing, so it cannot identify the link by itself.
+  const stillLinked = () => {
+    const current = stored(storage);
+    return current?.token === connection.token && current.deviceId === connection.deviceId &&
+      current.expiresAt === connection.expiresAt && nowMs() < current.expiresAt;
+  };
   sending = true;
   try {
     const allCells = await loadHistory();
+    if (!stillLinked()) return false;
     const nowSec = Math.floor(nowMs() / 1000);
     const syncedOlderThrough = readSyncedOlderThrough(storage, connection.deviceId);
     const { recent, older } = partitionSyncHistory(allCells, nowSec, syncedOlderThrough, force);
@@ -164,18 +172,27 @@ export async function syncNow(
     };
 
     if (!recent.length && !older.length && !force) return false;
-    if (recent.length || !older.length) await postCells(recent);
+    if (recent.length || !older.length) {
+      await postCells(recent);
+      if (!stillLinked()) return false;
+    }
     let progressed = syncedOlderThrough;
     for (const chunk of chunkCells(older, chunkSize)) {
+      if (!stillLinked()) return false;
       await postCells(chunk);
+      if (!stillLinked()) return false;
       const tail = chunk[chunk.length - 1].start;
       if (tail > progressed) {
         progressed = tail;
         writeSyncedOlderThrough(storage, connection.deviceId, progressed);
       }
     }
+    if (!stillLinked()) return false;
     storage.setItem(LAST_KEY, String(nowMs()));
     return true;
+  } catch (error) {
+    if (!stillLinked()) return false;
+    throw error;
   } finally { sending = false; }
 }
 
